@@ -1311,6 +1311,19 @@ impl BrowserWindow {
             win.open_dropped(&text)
         });
         self.entry.add_controller(drop);
+        // And the same onto the tab bar (a tab, "+" or the space beside
+        // them): a new tab with the link, or a search for the text. (Tabs
+        // are reordered by a gesture, not a drag of text, so that stays.)
+        let drop = gtk::DropTarget::new(glib::Type::STRING, gtk::gdk::DragAction::COPY | gtk::gdk::DragAction::MOVE);
+        let w = Rc::downgrade(self);
+        drop.connect_drop(move |_, value, _, _| {
+            let (Some(win), Ok(text)) = (w.upgrade(), value.get::<String>()) else { return false };
+            win.open_dropped(&text)
+        });
+        // chrome: toolbar, separator, tab bar.
+        if let Some(tab_bar) = self.chrome.get(2) {
+            tab_bar.add_controller(drop);
+        }
 
         let w = Rc::downgrade(self);
         self.notebook.connect_switch_page(move |nb, page, _| {
@@ -3885,7 +3898,7 @@ impl BrowserWindow {
         self.entry.text() == shown
     }
 
-    /// Text dropped on the address bar: a new tab with it opened (a link)
+    /// Text dropped on the address bar or the tab bar: a new tab with it opened (a link)
     /// or searched for. Text that could be a password or a key isn't sent
     /// anywhere until Enter is pressed: it's put in the bar instead.
     fn open_dropped(self: &Rc<Self>, text: &str) -> bool {
