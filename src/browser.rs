@@ -1712,279 +1712,273 @@ impl BrowserWindow {
         dialog.present();
     }
 
+    /// The ☰ menu: a short menu, as on Android, with the rest in submenus
+    /// that slide in (View, Privacy & security, Plugins, More) instead of
+    /// one long panel of switches and buttons.
     fn build_menu(self: &Rc<Self>) -> gtk::Popover {
-        let shared = &self.shared;
-        let vbox = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        vbox.set_margin_top(6);
-        vbox.set_margin_bottom(6);
-        vbox.set_margin_start(6);
-        vbox.set_margin_end(6);
-
-        let mode_label = gtk::Label::builder().wrap(true).max_width_chars(40).css_classes(["dim-label"]).build();
-        let update_mode = {
-            let (label, shared) = (mode_label.clone(), shared.clone());
-            move || {
-                let cfg = shared.config.borrow();
-                let kept: Vec<&str> = [(cfg.save_history, "history"), (cfg.restore_tabs, "tabs")]
-                    .into_iter()
-                    .filter_map(|(on, what)| on.then_some(what))
-                    .collect();
-                label.set_text(&match (cfg.persistent_profile, kept.is_empty()) {
-                    (true, _) => "Persistent profile: cookies and site data are kept".to_string(),
-                    (false, true) => "Private session: nothing from browsing is written to disk".to_string(),
-                    (false, false) => format!("Private session; {} kept, encrypted", kept.join(" and ")),
-                });
-            }
+        self.install_menu_actions();
+        let item = |label: &str, action: &str| gio::MenuItem::new(Some(label), Some(action));
+        let custom = |id: &str| {
+            let i = gio::MenuItem::new(None, None);
+            i.set_attribute_value("custom", Some(&id.to_variant()));
+            i
         };
-        update_mode();
-        vbox.append(&mode_label);
-
-        // Each toggle is saved at once; turning history or tabs off deletes what was kept.
-        let toggle = |label: &str, active: bool, set: fn(&Rc<Shared>, bool)| {
-            let check = gtk::CheckButton::builder().label(label).active(active).build();
-            let (shared, update_mode) = (shared.clone(), update_mode.clone());
-            check.connect_toggled(move |c| {
-                set(&shared, c.is_active());
-                shared.config.borrow().save();
-                update_mode();
-            });
-            check
+        let section = |items: &[gio::MenuItem]| {
+            let m = gio::Menu::new();
+            for i in items {
+                m.append_item(i);
+            }
+            m
         };
-        let cfg = shared.config.borrow().clone();
-        vbox.append(&toggle("Show bookmarks bar", cfg.show_bookmarks_bar, |shared, on| {
-            shared.config.borrow_mut().show_bookmarks_bar = on;
-            for win in shared.windows.borrow().iter() {
-                win.bookmarks_row.set_visible(on && !win.window.is_fullscreen());
-            }
-        }));
-        let dark = toggle("Dark browser (pages unchanged)", cfg.dark_ui, |shared, on| {
-            shared.config.borrow_mut().dark_ui = on;
-            apply_dark_ui(on);
-        });
-        dark.set_tooltip_text(Some(
-            "Wisp's own toolbar, tabs and menus in dark colours. Web pages stay as their sites made them: they aren't told, and nothing is inverted.",
-        ));
-        vbox.append(&dark);
-        vbox.append(&toggle("Remember history", cfg.save_history, |shared, on| {
-            shared.config.borrow_mut().save_history = on;
-            if !on {
-                shared.state.clear_history();
-            }
-        }));
-        vbox.append(&toggle("Reopen tabs on start", cfg.restore_tabs, |shared, on| {
-            shared.config.borrow_mut().restore_tabs = on;
-            if on {
-                shared.save_session_soon();
-            } else {
-                shared.state.clear_session();
-            }
-        }));
-        let databases = toggle("Allow site databases", cfg.site_databases, |shared, on| {
-            shared.config.borrow_mut().site_databases = on;
-            shared.settings.set_enable_html5_database(on);
-        });
-        databases.set_tooltip_text(Some(
-            "IndexedDB, which some sites and web apps need. In a private session it's kept in memory and deleted when Wisp quits. Reload a page to apply.",
-        ));
-        vbox.append(&databases);
-        let gpu_video = toggle("Draw video on the graphics card", cfg.gpu_video, |shared, on| {
-            shared.config.borrow_mut().gpu_video = on;
-        });
-        gpu_video.set_tooltip_text(Some(
-            "Untick if videos play black while their sound and controls work: frames then reach the page as plain pictures (a little more CPU). Takes effect when Wisp is next started.",
-        ));
-        vbox.append(&gpu_video);
-        let gpu_decode = toggle("Decode video on the graphics card", cfg.gpu_decode, |shared, on| {
-            shared.config.borrow_mut().gpu_decode = on;
-        });
-        gpu_decode.set_tooltip_text(Some(
-            "Less work for the CPU, where the graphics driver decodes video well. Some drivers' decoders stall or show damaged frames: if videos stop or flash, untick it. Takes effect when Wisp is next started.",
-        ));
-        vbox.append(&gpu_decode);
-        let no_jit = toggle("Safer JavaScript (slower)", cfg.no_jit, |shared, on| {
-            shared.config.borrow_mut().no_jit = on;
-        });
-        no_jit.set_tooltip_text(Some(
-            "Runs pages' scripts without the JIT compiler, which most browser exploits go through. Ordinary pages load a little slower; web apps such as YouTube much slower, and they stutter. Takes effect when Wisp is next started.",
-        ));
-        vbox.append(&no_jit);
-        vbox.append(&self.user_agent_row());
-        vbox.append(&gtk::Button::builder().label("History (Ctrl+H)").action_name("win.history").build());
-        if share::available() {
-            vbox.append(&gtk::Button::builder().label("Share page…").action_name("win.share-page").build());
+
+        let view = section(&[item("Show bookmarks bar", "win.opt-bookmarks-bar"), item("Dark browser (pages unchanged)", "win.opt-dark-ui")]);
+
+        let identify = gio::Menu::new();
+        for preset in useragent::PRESETS {
+            let i = item(preset.label, "win.user-agent");
+            i.set_attribute_value("target", Some(&format!("preset:{}", preset.id).to_variant()));
+            identify.append_item(&i);
         }
-        // Set, change or remove the password that locks saved passwords,
-        // bookmarks, history and tabs; or unlock them if that was put off.
-        let lock = gtk::Button::with_label("Wisp password…");
-        let w = Rc::downgrade(self);
-        lock.connect_clicked(move |b| {
-            let Some(win) = w.upgrade() else { return };
-            if let Some(p) = b.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>() {
-                p.popdown();
-            }
-            let v = vault::get();
-            let kind = if !v.exists() {
-                vault::Ask::Setup
-            } else if !v.is_open() {
-                vault::Ask::Unlock
-            } else {
-                vault::Ask::Change
-            };
-            let shared = win.shared.clone();
-            vault::ask(&shared.app.clone(), Some(win.window.upcast_ref()), kind, move |ok| {
-                if ok {
-                    // Bookmarks (and the bar) come back now it's open.
-                    shared.sync.warm_up();
-                }
-            });
-        });
-        vbox.append(&lock);
-        vbox.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let custom_ua = item("Custom…", "win.user-agent");
+        custom_ua.set_attribute_value("target", Some(&"custom".to_variant()));
+        identify.append_item(&custom_ua);
+        let privacy = gio::Menu::new();
+        privacy.append_section(
+            None,
+            &section(&[
+                item("Remember history", "win.opt-history"),
+                item("Reopen tabs on start", "win.opt-restore-tabs"),
+                item("Allow site databases", "win.opt-databases"),
+                item("Safer JavaScript (slower; after a restart)", "win.opt-no-jit"),
+            ]),
+        );
+        privacy.append_submenu(Some("Identify as"), &identify);
+        privacy.append_section(
+            None,
+            &section(&[item("Wisp password…", "win.menu-password"), item("Clear cookies, site data and history", "win.clear-data")]),
+        );
 
-        let heading = gtk::Label::builder().label("<b>Plugins</b>").use_markup(true).xalign(0.0).build();
-        vbox.append(&heading);
+        let plugins = gio::Menu::new();
+        plugins.append_item(&custom("plugins"));
+        plugins.append_section(None, &section(&[item("Install plugin…", "win.menu-install-plugin"), item("Open plugin folder", "win.open-plugin-folder")]));
+
+        let more = gio::Menu::new();
+        more.append_section(
+            None,
+            &section(&[
+                item("Draw video on the graphics card (after a restart)", "win.opt-gpu-video"),
+                item("Decode video on the graphics card (after a restart)", "win.opt-gpu-decode"),
+            ]),
+        );
+        more.append_section(None, &section(&[item("Sync account…", "win.menu-sync"), item("Settings…", "win.menu-settings")]));
+
+        let menu = gio::Menu::new();
+        menu.append_item(&custom("mode"));
+        let mut first = vec![item("History", "win.history")];
+        if share::available() {
+            first.push(item("Share page…", "win.share-page"));
+        }
+        menu.append_section(None, &section(&first));
+        let subs = gio::Menu::new();
+        subs.append_submenu(Some("View"), &view);
+        subs.append_submenu(Some("Privacy & security"), &privacy);
+        subs.append_submenu(Some("Plugins"), &plugins);
+        subs.append_submenu(Some("More"), &more);
+        menu.append_section(None, &subs);
+        menu.append_section(None, &section(&[item("Quit Wisp", "win.quit")]));
+
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        // What's kept of browsing, in a line at the top.
+        let mode_label = gtk::Label::builder()
+            .wrap(true)
+            .max_width_chars(36)
+            .xalign(0.0)
+            .css_classes(["dim-label"])
+            .margin_start(8)
+            .margin_end(8)
+            .margin_top(4)
+            .margin_bottom(4)
+            .build();
+        popover.add_child(&mode_label, "mode");
         let plugin_list = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        self.fill_plugin_list(&plugin_list);
-        vbox.append(&plugin_list);
-
-        let install = gtk::Button::with_label("Install plugin…");
+        plugin_list.set_margin_start(6);
+        plugin_list.set_margin_end(6);
+        popover.add_child(&plugin_list, "plugins");
+        // Other windows may have changed settings and plugins since.
         let w = Rc::downgrade(self);
-        install.connect_clicked(move |_| {
-            if let Some(win) = w.upgrade() {
-                win.install_plugin();
+        popover.connect_show(move |_| {
+            let Some(win) = w.upgrade() else { return };
+            mode_label.set_text(&mode_text(&win.shared.config.borrow()));
+            win.sync_menu_states();
+            win.fill_plugin_list(&plugin_list);
+        });
+        popover.upcast()
+    }
+
+    /// The ☰ menu's actions: a tick for each setting (saved at once), which
+    /// browser to identify as, and the items that open a window (they wait
+    /// for the menu to close first: opened over a menu still up, a window
+    /// could fail to come up in any browser window but the first).
+    fn install_menu_actions(self: &Rc<Self>) {
+        type Set = fn(&Rc<Shared>, bool);
+        let toggles: [(&str, Set); 8] = [
+            ("opt-bookmarks-bar", |shared, on| {
+                shared.config.borrow_mut().show_bookmarks_bar = on;
+                for win in shared.windows.borrow().iter() {
+                    win.bookmarks_row.set_visible(on && !win.window.is_fullscreen());
+                }
+            }),
+            ("opt-dark-ui", |shared, on| {
+                shared.config.borrow_mut().dark_ui = on;
+                apply_dark_ui(on);
+            }),
+            // Turning history or tabs off deletes what was kept.
+            ("opt-history", |shared, on| {
+                shared.config.borrow_mut().save_history = on;
+                if !on {
+                    shared.state.clear_history();
+                }
+            }),
+            ("opt-restore-tabs", |shared, on| {
+                shared.config.borrow_mut().restore_tabs = on;
+                if on {
+                    shared.save_session_soon();
+                } else {
+                    shared.state.clear_session();
+                }
+            }),
+            // IndexedDB, which some web apps need; in a private session kept
+            // in memory and deleted when Wisp quits.
+            ("opt-databases", |shared, on| {
+                shared.config.borrow_mut().site_databases = on;
+                shared.settings.set_enable_html5_database(on);
+            }),
+            // Without the JIT compiler, which most browser exploits go through.
+            ("opt-no-jit", |shared, on| shared.config.borrow_mut().no_jit = on),
+            // Untick if videos play black while their sound works.
+            ("opt-gpu-video", |shared, on| shared.config.borrow_mut().gpu_video = on),
+            // Untick if videos stop or flash (some drivers' decoders).
+            ("opt-gpu-decode", |shared, on| shared.config.borrow_mut().gpu_decode = on),
+        ];
+        for (name, set) in toggles {
+            let action = gio::SimpleAction::new_stateful(name, None, &false.to_variant());
+            let w = Rc::downgrade(self);
+            action.connect_change_state(move |a, value| {
+                let (Some(win), Some(on)) = (w.upgrade(), value.and_then(|v| v.get::<bool>())) else { return };
+                a.set_state(&on.to_variant());
+                set(&win.shared, on);
+                win.shared.config.borrow().save();
+            });
+            self.window.add_action(&action);
+        }
+
+        let ua = gio::SimpleAction::new_stateful("user-agent", Some(glib::VariantTy::STRING), &String::new().to_variant());
+        let w = Rc::downgrade(self);
+        ua.connect_change_state(move |a, value| {
+            let (Some(win), Some(chosen)) = (w.upgrade(), value.and_then(|v| v.get::<String>())) else { return };
+            if chosen == "custom" {
+                glib::idle_add_local_once(move || win.ask_custom_user_agent());
+            } else {
+                a.set_state(&chosen.to_variant());
+                win.set_user_agent(Some(chosen));
             }
         });
-        vbox.append(&install);
-        let open_plugins = gtk::Button::with_label("Open plugin folder");
+        self.window.add_action(&ua);
+
+        type Later = fn(&Rc<BrowserWindow>);
+        let later: [(&str, Later); 4] = [
+            ("menu-password", |win| win.ask_wisp_password()),
+            ("menu-install-plugin", |win| win.install_plugin()),
+            ("menu-sync", |win| gtk::gio::prelude::ActionGroupExt::activate_action(&win.window, "sync-account", None)),
+            ("menu-settings", |win| win.show_settings_editor()),
+        ];
+        for (name, run) in later {
+            let action = gio::SimpleAction::new(name, None);
+            let w = Rc::downgrade(self);
+            action.connect_activate(move |_, _| {
+                let Some(win) = w.upgrade() else { return };
+                glib::idle_add_local_once(move || run(&win));
+            });
+            self.window.add_action(&action);
+        }
+
+        let open_folder = gio::SimpleAction::new("open-plugin-folder", None);
         let w = Rc::downgrade(self);
-        open_plugins.connect_clicked(move |_| {
+        open_folder.connect_activate(move |_, _| {
             let dir = plugins::user_plugin_dir();
             let _ = std::fs::create_dir_all(&dir);
             if let Some(win) = w.upgrade() {
                 win.open_path(&dir);
             }
         });
-        vbox.append(&open_plugins);
-        vbox.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        self.window.add_action(&open_folder);
 
-        // Both close the ☰ menu (and let go of its hold on the mouse and
-        // keyboard) before their window opens, as "Wisp password…" does:
-        // opened over a menu still up, a window could fail to come up in
-        // any browser window but the first.
-        let sync_button = gtk::Button::with_label("Sync account…");
-        let w = Rc::downgrade(self);
-        sync_button.connect_clicked(move |b| {
-            let Some(win) = w.upgrade() else { return };
-            close_menu_then(b, move || {
-                gtk::gio::prelude::ActionGroupExt::activate_action(&win.window, "sync-account", None);
-            });
-        });
-        vbox.append(&sync_button);
-
-        let edit = gtk::Button::with_label("Settings…");
-        let w = Rc::downgrade(self);
-        edit.connect_clicked(move |b| {
-            let Some(win) = w.upgrade() else { return };
-            close_menu_then(b, move || win.show_settings_editor());
-        });
-        vbox.append(&edit);
-
-        let clear = gtk::Button::with_label("Clear cookies, site data and history");
-        let session = shared.session.clone();
-        let state = shared.state.clone();
-        let sh = Rc::downgrade(shared);
-        clear.connect_clicked(move |b| {
-            state.clear_history();
-            state.clear_session();
+        let clear = gio::SimpleAction::new("clear-data", None);
+        let sh = Rc::downgrade(&self.shared);
+        clear.connect_activate(move |_, _| {
+            let Some(shared) = sh.upgrade() else { return };
+            shared.state.clear_history();
+            shared.state.clear_session();
             // What sites were let do this run goes too: plain HTTP, pop-ups.
-            if let Some(shared) = sh.upgrade() {
-                shared.http_allowed.borrow_mut().clear();
-                shared.popup_allowed.borrow_mut().clear();
-                shared.update_https_filter(|| {});
-            }
-            if let Some(mgr) = session.website_data_manager() {
-                b.set_sensitive(false);
-                let b = glib::SendWeakRef::from(b.downgrade());
-                mgr.clear(WebsiteDataTypes::ALL, glib::TimeSpan::from_seconds(0), None::<&gio::Cancellable>, move |_| {
-                    if let Some(b) = b.upgrade() {
-                        b.set_sensitive(true);
-                    }
-                });
+            shared.http_allowed.borrow_mut().clear();
+            shared.popup_allowed.borrow_mut().clear();
+            shared.update_https_filter(|| {});
+            if let Some(mgr) = shared.session.website_data_manager() {
+                mgr.clear(WebsiteDataTypes::ALL, glib::TimeSpan::from_seconds(0), None::<&gio::Cancellable>, |_| {});
             }
         });
-        vbox.append(&clear);
-        vbox.append(&gtk::Button::builder().label("Quit Wisp (Ctrl+Q)").action_name("win.quit").build());
+        self.window.add_action(&clear);
+    }
 
-        // Taller than the screen, a popover isn't shown at all: scroll instead,
-        // as tall as the menu or the screen allows.
-        let scroll = gtk::ScrolledWindow::builder()
-            .child(&vbox)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .propagate_natural_width(true)
-            .build();
-        let popover = gtk::Popover::new();
-        popover.set_child(Some(&scroll));
-        // Other windows may have changed plugins since.
-        let w = Rc::downgrade(self);
-        let sc = scroll.clone();
-        popover.connect_show(move |_| {
-            let Some(win) = w.upgrade() else { return };
-            let display = gtk::prelude::WidgetExt::display(&win.window);
-            let height = win
-                .window
-                .surface()
-                .and_then(|s| display.monitor_at_surface(&s))
-                .map(|m| m.geometry().height())
-                .unwrap_or(768);
-            sc.set_max_content_height((height - 160).max(240));
-        });
-        let w = Rc::downgrade(self);
-        popover.connect_show(move |_| {
-            if let Some(win) = w.upgrade() {
-                win.fill_plugin_list(&plugin_list);
+    /// The ☰ menu's ticks as the settings are now.
+    fn sync_menu_states(&self) {
+        let cfg = self.shared.config.borrow().clone();
+        for (name, on) in [
+            ("opt-bookmarks-bar", cfg.show_bookmarks_bar),
+            ("opt-dark-ui", cfg.dark_ui),
+            ("opt-history", cfg.save_history),
+            ("opt-restore-tabs", cfg.restore_tabs),
+            ("opt-databases", cfg.site_databases),
+            ("opt-no-jit", cfg.no_jit),
+            ("opt-gpu-video", cfg.gpu_video),
+            ("opt-gpu-decode", cfg.gpu_decode),
+        ] {
+            if let Some(a) = self.window.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+                a.set_state(&on.to_variant());
+            }
+        }
+        let chosen = match useragent::preset_of(cfg.user_agent.as_deref()) {
+            Some(id) => format!("preset:{id}"),
+            None => "custom".to_string(),
+        };
+        if let Some(a) = self.window.lookup_action("user-agent").and_downcast::<gio::SimpleAction>() {
+            a.set_state(&chosen.to_variant());
+        }
+    }
+
+    /// Set, change or remove the password that locks saved passwords,
+    /// bookmarks, history and tabs; or unlock them if that was put off.
+    fn ask_wisp_password(self: &Rc<Self>) {
+        let v = vault::get();
+        let kind = if !v.exists() {
+            vault::Ask::Setup
+        } else if !v.is_open() {
+            vault::Ask::Unlock
+        } else {
+            vault::Ask::Change
+        };
+        let shared = self.shared.clone();
+        vault::ask(&shared.app.clone(), Some(self.window.upcast_ref()), kind, move |ok| {
+            if ok {
+                // Bookmarks (and the bar) come back now it's open.
+                shared.sync.warm_up();
             }
         });
-        popover
     }
 
     /// The ☰ menu's plugins, in toolbar order: drag ⠿ to reorder, "Toolbar"
     /// shows or hides a plugin's buttons (hidden ones get them here instead),
     /// the switch turns the plugin on or off.
-    /// "Identify as": which browser sites are told Wisp is (useragent.rs).
-    /// Applies from the next page loaded.
-    fn user_agent_row(self: &Rc<Self>) -> gtk::Box {
-        let mut labels: Vec<&str> = useragent::PRESETS.iter().map(|p| p.label).collect();
-        labels.push("Custom…");
-        let choice = gtk::DropDown::from_strings(&labels);
-        let current = self.shared.config.borrow().user_agent.clone();
-        let index = match useragent::preset_of(current.as_deref()) {
-            Some(id) => useragent::PRESETS.iter().position(|p| p.id == id).unwrap_or(0),
-            None => useragent::PRESETS.len(),
-        };
-        choice.set_selected(index as u32);
-        let tip = |i: usize| match useragent::PRESETS.get(i) {
-            Some(p) => p.tooltip.to_string(),
-            None => "The user agent text you give.".to_string(),
-        };
-        choice.set_tooltip_text(Some(&tip(index)));
-        let w = Rc::downgrade(self);
-        choice.connect_selected_notify(move |c| {
-            let Some(win) = w.upgrade() else { return };
-            let i = c.selected() as usize;
-            c.set_tooltip_text(Some(&tip(i)));
-            match useragent::PRESETS.get(i) {
-                Some(p) => win.set_user_agent(Some(format!("preset:{}", p.id))),
-                None => win.ask_custom_user_agent(),
-            }
-        });
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        row.append(&gtk::Label::new(Some("Identify as")));
-        choice.set_hexpand(true);
-        row.append(&choice);
-        row
-    }
-
     fn set_user_agent(&self, setting: Option<String>) {
         let shared = &self.shared;
         {
@@ -2956,9 +2950,25 @@ impl BrowserWindow {
             None
         });
         // window.close() in the page closes the popup.
-        let po = popover.clone();
-        view.connect_close(move |_| po.popdown());
-        popover.connect_closed(|p| {
+        let meant = Rc::new(Cell::new(false));
+        let (po, m) = (popover.clone(), meant.clone());
+        view.connect_close(move |_| {
+            m.set(true);
+            po.popdown();
+        });
+        // The first time a plugin's pop-up opened it closed again at once,
+        // while its page and engine were still starting, and only stayed
+        // open on the second click. Closed that soon, and not by the page,
+        // it's shown again (once).
+        let opened = Instant::now();
+        let reopened = Rc::new(Cell::new(false));
+        popover.connect_closed(move |p| {
+            if !meant.get() && !reopened.get() && opened.elapsed() < Duration::from_millis(900) {
+                reopened.set(true);
+                let p = p.clone();
+                glib::idle_add_local_once(move || p.popup());
+                return;
+            }
             let p = p.clone();
             glib::idle_add_local_once(move || p.unparent());
         });
@@ -4029,6 +4039,19 @@ thread_local! {
 /// Wisp's window in GTK's dark style, or not. Only its own widgets: the
 /// dark-theme setting isn't touched, so web pages aren't told to go dark
 /// (sites' own dark themes and inverted pages clashed).
+/// What's kept of browsing, as the ☰ menu says at its top.
+fn mode_text(cfg: &Config) -> String {
+    let kept: Vec<&str> = [(cfg.save_history, "history"), (cfg.restore_tabs, "tabs")]
+        .into_iter()
+        .filter_map(|(on, what)| on.then_some(what))
+        .collect();
+    match (cfg.persistent_profile, kept.is_empty()) {
+        (true, _) => "Persistent profile: cookies and site data are kept".to_string(),
+        (false, true) => "Private session: nothing from browsing is written to disk".to_string(),
+        (false, false) => format!("Private session; {} kept, encrypted", kept.join(" and ")),
+    }
+}
+
 fn apply_dark_ui(on: bool) {
     let Some(display) = gdk::Display::default() else { return };
     DARK_UI.with(|css| {
@@ -4393,14 +4416,6 @@ document.getElementById('f').onsubmit = e => {{
 fn short_address(uri: &str) -> &str {
     let rest = uri.split_once("://").map_or(uri, |(_, r)| r);
     rest.strip_prefix("www.").unwrap_or(rest)
-}
-
-/// Closes the menu `button` is in, then (once it's gone) does `then`.
-fn close_menu_then(button: &gtk::Button, then: impl FnOnce() + 'static) {
-    if let Some(p) = button.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>() {
-        p.popdown();
-    }
-    glib::idle_add_local_once(then);
 }
 
 #[cfg(test)]

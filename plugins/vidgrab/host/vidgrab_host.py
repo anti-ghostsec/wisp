@@ -107,14 +107,42 @@ def search_path():
     return os.pathsep.join(EXTRA_PATHS + [os.environ.get("PATH", "")])
 
 
-def find_js_runtime():
+# The oldest Node.js yt-dlp solves YouTube's challenges with: an older one
+# is refused ("unsupported"), and YouTube's videos then can't be had.
+NODE_MIN = (22, 0, 0)
+
+
+def runtime_version(path):
+    """A JS runtime's version, as a tuple ("v20.19.2" is (20, 19, 2))."""
+    try:
+        code, out, _ = run_capture([path, "--version"], timeout=10)
+    except Exception:
+        return None
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", out or "")
+    return tuple(int(x) for x in m.groups()) if code == 0 and m else None
+
+
+def find_js_runtimes():
     """YouTube needs a JS runtime to solve its player challenges. yt-dlp only
-    enables deno by default, so name whichever one is installed explicitly."""
-    for name in ("deno", "node", "bun", "qjs"):
+    enables deno by default, so the ones installed are named explicitly,
+    best first: deno, Node.js (22 or newer), QuickJS, then Bun (which
+    yt-dlp has stopped supporting, but still runs). yt-dlp uses the first
+    of them it supports."""
+    found = []
+    for name in ("deno", "node", "qjs", "bun"):
         path = shutil.which(name, path=search_path())
-        if path:
-            return ("quickjs" if name == "qjs" else name), path
-    return None
+        if not path:
+            continue
+        if name == "node" and (runtime_version(path) or (0,)) < NODE_MIN:
+            continue
+        found.append(("quickjs" if name == "qjs" else name, path))
+    return found
+
+
+def find_js_runtime():
+    """The JS runtime yt-dlp will use (the best one installed), or None."""
+    found = find_js_runtimes()
+    return found[0] if found else None
 
 
 def cookie_args(opts):
@@ -662,9 +690,8 @@ def build_download_cmd(ytdlp, msg):
         cmd += ["--sponsorblock-remove", "sponsor,selfpromo,interaction"]
     if opts.get("useCookies") == "always":
         cmd += cookie_args(opts)
-    js = find_js_runtime()
-    if js:
-        cmd += ["--js-runtimes", f"{js[0]}:{js[1]}"]
+    for name, path in find_js_runtimes():
+        cmd += ["--js-runtimes", f"{name}:{path}"]
     if msg.get("referer"):
         cmd += ["--referer", msg["referer"]]
     if msg.get("userAgent"):

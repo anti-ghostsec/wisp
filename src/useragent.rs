@@ -12,6 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct Preset {
     pub id: &'static str,
     pub label: &'static str,
+    /// What the preset is (menus show no tooltips; kept as its description).
+    #[allow(dead_code)]
     pub tooltip: &'static str,
 }
 

@@ -386,5 +386,34 @@ class FilesDontSayWhereFrom(unittest.TestCase):
             shutil.rmtree(folder)
 
 
+class JsRuntimes(unittest.TestCase):
+    """YouTube's challenges need a JS runtime yt-dlp supports: a Node.js
+    older than 22 is skipped, and every other one installed is handed over,
+    best first."""
+
+    def runtimes(self, versions):
+        d = tempfile.mkdtemp()
+        for name, version in versions.items():
+            path = os.path.join(d, name)
+            with open(path, "w") as f:
+                f.write(f"#!/bin/sh\necho {version}\n")
+            os.chmod(path, 0o755)
+        saved = (v.EXTRA_PATHS, os.environ.get("PATH", ""))
+        v.EXTRA_PATHS, os.environ["PATH"] = [d], ""
+        try:
+            return [name for name, _ in v.find_js_runtimes()]
+        finally:
+            v.EXTRA_PATHS, os.environ["PATH"] = saved
+            shutil.rmtree(d)
+
+    def test_old_node_is_skipped(self):
+        self.assertEqual(self.runtimes({"node": "v20.19.2", "bun": "1.4.4"}), ["bun"])
+        self.assertEqual(self.runtimes({"node": "v20.19.2"}), [])
+
+    def test_best_first(self):
+        self.assertEqual(self.runtimes({"node": "v22.3.0", "bun": "1.3.0", "deno": "deno 2.5.0"}), ["deno", "node", "bun"])
+        self.assertEqual(self.runtimes({"qjs": "2025-04-26", "bun": "1.3.0"}), ["quickjs", "bun"])
+
+
 if __name__ == "__main__":
     unittest.main()
