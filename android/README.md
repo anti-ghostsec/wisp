@@ -74,11 +74,14 @@ security fixes reach Wisp, so move to each one.
   - *Safer* (the default): no JIT compilers (most browser exploits go through
     them), so no WebAssembly either; no SharedArrayBuffer, WebGL, WebRTC or
     MathML. Heavy sites and web apps are slower.
-  - *Safest*: also no JavaScript at all, and only the phone's own fonts.
+  - *Safest*: also no JavaScript at all, only the phone's own fonts, and
+    pages in Android *isolated processes* (below), from the next start.
 - **Site isolation** (Gecko's Fission): each site gets content processes of
   its own, so a page that takes over its process still can't read another
-  site's. They don't run as Android *isolated processes* (a tighter
-  sandbox): in those, Gecko's release builds can't play most video.
+  site's. At *Safest* they also run as Android *isolated processes* (a
+  tighter sandbox: no permissions, no files, no other app's services); at
+  the other levels they don't, since in those Gecko's release builds can't
+  play most video. Changing to or from Safest applies once Wisp restarts.
 - **Fingerprinting**: Gecko's fingerprinting protection, and the
   `fingerprint-shield` plugin.
 - **Permissions**: location, camera, microphone, notifications: denied.

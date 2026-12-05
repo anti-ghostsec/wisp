@@ -1087,7 +1087,15 @@ class MainActivity : Activity(), Plugins.Ui {
                 Engine.setLevel(this, levels[i])
                 Engine.applyPrefs(this)
                 dialog.dismiss()
-                Toast.makeText(this, "${levelName(levels[i])}: pages use it as they load or reload", Toast.LENGTH_LONG).show()
+                // Pages in isolated processes (Safest) or not: only as the
+                // engine starts.
+                val safest = levels[i] == Engine.Level.SAFEST
+                val note = when {
+                    safest == Engine.isolated -> ""
+                    safest -> ". Pages are shut off from the rest of the phone once Wisp restarts"
+                    else -> ". Streaming videos play again once Wisp restarts"
+                }
+                Toast.makeText(this, "${levelName(levels[i])}: pages use it as they load or reload$note", Toast.LENGTH_LONG).show()
             }
             .setNegativeButton("Cancel", null)
             .show()

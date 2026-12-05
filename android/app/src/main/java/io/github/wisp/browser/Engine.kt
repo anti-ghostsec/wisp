@@ -89,6 +89,7 @@ object Engine {
             .queryParameterStrippingEnabled(cfg.optBoolean("strip_tracking_params", true))
             .queryParameterStrippingPrivateBrowsingEnabled(cfg.optBoolean("strip_tracking_params", true))
             .build()
+        isolated = level(app) == Level.SAFEST
         val settings = GeckoRuntimeSettings.Builder()
             .javaScriptEnabled(cfg.optBoolean("javascript", true) && level(app) != Level.SAFEST)
             .globalPrivacyControlEnabled(true)
@@ -100,13 +101,15 @@ object Engine {
             .allowInsecureConnections(if (cfg.optBoolean("https_only", true)) GeckoRuntimeSettings.HTTPS_ONLY else GeckoRuntimeSettings.ALLOW_ALL)
             .preferredColorScheme(if (dark) GeckoRuntimeSettings.COLOR_SCHEME_DARK else GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM)
             .contentBlocking(blocking)
-            // Not as Android isolated processes: there, Android's video
-            // decoders (MediaCodec) can't be reached, so H.264 video (most
-            // streaming sites) has no decoder and the page's process crashes
-            // (Mozilla bugs 1988727, 1988531; Firefox for Android doesn't
-            // ship them either). Turn back on once Gecko's release builds
-            // decode in its media process instead.
-            .isolatedProcessEnabled(false)
+            // Pages' processes as Android isolated processes (no permissions,
+            // no files, no other app's services) at Safest only. There,
+            // Android's video decoders (MediaCodec) can't be reached, so
+            // H.264 video (most streaming sites) has no decoder and the
+            // page's process crashes (Mozilla bugs 1988727, 1988531; Firefox
+            // for Android doesn't ship them either). At Safest scripts are
+            // off, so video sites hardly work anyway. All levels once
+            // Gecko's release builds decode in its media process instead.
+            .isolatedProcessEnabled(isolated)
             // Site isolation: each site in processes of its own, so a page
             // that takes over its process still can't read another site's.
             .fissionEnabled(true)
@@ -147,6 +150,10 @@ object Engine {
 
     /** How much of the web Wisp turns off to make attacks harder. */
     enum class Level { STANDARD, SAFER, SAFEST }
+
+    /** Whether pages run as isolated processes: chosen as the engine starts (Safest). */
+    var isolated = false
+        private set
 
     /** Wisp's settings, sealed with a key only this phone holds. */
     fun prefs(context: Context): android.content.SharedPreferences = SealedPrefs.get(context)

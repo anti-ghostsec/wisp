@@ -1266,25 +1266,51 @@ impl BrowserWindow {
                 win.view_of(&tab).grab_focus();
             }
         });
-        // The first click into the address bar selects the whole address,
-        // so typing replaces it; a click once it's focused places the cursor.
+        // The first click into the address bar (left or right) selects the
+        // whole address, so typing or pasting replaces it; a click once it's
+        // focused places the cursor.
         let click = gtk::GestureClick::new();
+        click.set_button(0);
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
         let e = self.entry.clone();
         click.connect_pressed(move |g, _, _, _| {
             if !e.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN) {
                 e.grab_focus();
                 e.select_region(0, -1);
-                g.set_state(gtk::EventSequenceState::Claimed);
+                if g.current_button() == gtk::gdk::BUTTON_PRIMARY {
+                    g.set_state(gtk::EventSequenceState::Claimed);
+                }
             }
         });
         self.entry.add_controller(click);
-        // "Paste and Go" in the address bar's right-click menu, as in
-        // Firefox and Chrome: what's copied is opened (or searched for) at
-        // once, unless it could be a password.
-        let extra = gio::Menu::new();
-        extra.append(Some("Paste and Go"), Some("win.paste-and-go"));
-        self.entry.set_extra_menu(Some(&extra));
+        // Pasting into the address as it's shown (not typed in) replaces it,
+        // however the cursor got there: pasted beside it, the address and
+        // what was pasted went together, and Enter opened neither.
+        if let Some(text) = self.entry.delegate().and_downcast::<gtk::Text>() {
+            let w = Rc::downgrade(self);
+            text.connect_paste_clipboard(move |_| {
+                if let Some(win) = w.upgrade()
+                    && win.entry.selection_bounds().is_none()
+                    && win.bar_unedited()
+                {
+                    win.entry.select_region(0, -1);
+                }
+            });
+        }
+        self.install_bar_menu();
+        // Text (or a link) dragged from a page onto the address bar opens in
+        // a new tab: the link, or a search for the text, as other browsers do.
+        let drop = gtk::DropTarget::new(glib::Type::STRING, gtk::gdk::DragAction::COPY | gtk::gdk::DragAction::MOVE);
+        drop.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let e = self.entry.clone();
+        // Text dragged within the address bar itself is moved there, as before.
+        drop.connect_accept(move |_, _| !(e.has_focus() && e.selection_bounds().is_some()));
+        let w = Rc::downgrade(self);
+        drop.connect_drop(move |_, value, _, _| {
+            let (Some(win), Ok(text)) = (w.upgrade(), value.get::<String>()) else { return false };
+            win.open_dropped(&text)
+        });
+        self.entry.add_controller(drop);
 
         let w = Rc::downgrade(self);
         self.notebook.connect_switch_page(move |nb, page, _| {
@@ -3839,6 +3865,94 @@ impl BrowserWindow {
 
     fn is_current(&self, tab: &Rc<Tab>) -> bool {
         self.current_tab().is_some_and(|c| Rc::ptr_eq(&c, tab))
+    }
+
+    /// Whether the address bar shows the page's address as it is (nothing
+    /// typed in it since).
+    fn bar_unedited(&self) -> bool {
+        let shown = self.current_tab().map(|t| t.uri.borrow().clone()).unwrap_or_default();
+        let shown = if shown == "wisp:start" { String::new() } else { shown };
+        self.entry.text() == shown
+    }
+
+    /// Text dropped on the address bar: a new tab with it opened (a link)
+    /// or searched for. Text that could be a password or a key isn't sent
+    /// anywhere until Enter is pressed: it's put in the bar instead.
+    fn open_dropped(self: &Rc<Self>, text: &str) -> bool {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            return false;
+        }
+        if wisp_core::address::paste_can_go(&text) {
+            let uri = self.shared.resolve_input(&text);
+            self.new_tab(Some(&uri), None, true);
+        } else {
+            self.entry.set_text(&text);
+            self.entry.grab_focus();
+            self.entry.set_position(-1);
+        }
+        true
+    }
+
+    /// The address bar's right-click menu, Wisp's own so Paste and Go can
+    /// be right under Paste (GTK's puts anything extra at the bottom).
+    fn install_bar_menu(self: &Rc<Self>) {
+        let Some(text) = self.entry.delegate().and_downcast::<gtk::Text>() else { return };
+        let group = gio::SimpleActionGroup::new();
+        for (name, signal) in [("cut", "cut-clipboard"), ("copy", "copy-clipboard"), ("paste", "paste-clipboard")] {
+            let action = gio::SimpleAction::new(name, None);
+            let t = text.clone();
+            action.connect_activate(move |_, _| t.emit_by_name::<()>(signal, &[]));
+            group.add_action(&action);
+        }
+        let delete = gio::SimpleAction::new("delete", None);
+        let e = self.entry.clone();
+        delete.connect_activate(move |_, _| e.delete_selection());
+        group.add_action(&delete);
+        let all = gio::SimpleAction::new("select-all", None);
+        let e = self.entry.clone();
+        all.connect_activate(move |_, _| e.select_region(0, -1));
+        group.add_action(&all);
+        self.entry.insert_action_group("bar", Some(&group));
+
+        let menu = gio::Menu::new();
+        let edit = gio::Menu::new();
+        edit.append(Some("Cut"), Some("bar.cut"));
+        edit.append(Some("Copy"), Some("bar.copy"));
+        edit.append(Some("Paste"), Some("bar.paste"));
+        // As in Firefox and Chrome: what's copied is opened (or searched
+        // for) at once, unless it could be a password.
+        edit.append(Some("Paste and Go"), Some("win.paste-and-go"));
+        edit.append(Some("Delete"), Some("bar.delete"));
+        menu.append_section(None, &edit);
+        let select = gio::Menu::new();
+        select.append(Some("Select All"), Some("bar.select-all"));
+        menu.append_section(None, &select);
+
+        let click = gtk::GestureClick::new();
+        click.set_button(gtk::gdk::BUTTON_SECONDARY);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let e = self.entry.clone();
+        click.connect_pressed(move |g, _, x, y| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            let selected = e.selection_bounds().is_some();
+            for name in ["cut", "copy", "delete"] {
+                if let Some(a) = group.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+                    a.set_enabled(selected);
+                }
+            }
+            let popover = gtk::PopoverMenu::from_model(Some(&menu));
+            popover.set_parent(&e);
+            popover.set_has_arrow(false);
+            popover.set_halign(gtk::Align::Start);
+            popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            popover.connect_closed(|p| {
+                let p = p.clone();
+                glib::idle_add_local_once(move || p.unparent());
+            });
+            popover.popup();
+        });
+        self.entry.add_controller(click);
     }
 
     /// Update toolbar, URL bar and window title for the current tab.
