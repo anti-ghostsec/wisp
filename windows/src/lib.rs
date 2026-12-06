@@ -111,7 +111,8 @@ fn privacy_switches(cl: &CommandLine) {
         "Translate,OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,DialMediaRouteProvider,\
          AutofillServerCommunication,CertificateTransparencyComponentUpdater,NetworkTimeServiceQuerying,\
          BrowsingTopics,InterestGroupStorage,PrivacySandboxAdsAPIs,AttributionReportingCrossAppWeb,FedCm,\
-         SpeculationRulesPrefetchFuture,Prerender2",
+         SpeculationRulesPrefetchFuture,Prerender2,\
+         kAimEnabled,kAimServerEligibilityEnabled,kAimServerRequestOnStartupEnabled,kAimServerRequestOnIdentityChangeEnabled",
     );
     // WebRTC never reveals the computer's own addresses, nor goes around a
     // proxy.
@@ -225,6 +226,9 @@ fn quiet_preferences(ctx: &RequestContext) {
         ("net.network_prediction_options", value_int(2)),
         ("alternate_error_pages.enabled", value_bool(false)),
         ("search.suggest_enabled", value_bool(false)),
+        // Chromium's own search engine (Wisp's address bar has its own):
+        // with none, nothing of Chromium's asks Google about itself.
+        ("default_search_provider.enabled", value_bool(false)),
         ("translate.enabled", value_bool(false)),
         ("credentials_enable_service", value_bool(false)),
         ("autofill.profile_enabled", value_bool(false)),
