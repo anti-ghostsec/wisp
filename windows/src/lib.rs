@@ -114,6 +114,14 @@ fn privacy_switches(cl: &CommandLine) {
          SpeculationRulesPrefetchFuture,Prerender2,\
          kAimEnabled,kAimServerEligibilityEnabled,kAimServerRequestOnStartupEnabled,kAimServerRequestOnIdentityChangeEnabled",
     );
+    // Chromium's own Google services (asking whether "AI Mode" is
+    // available, connecting ahead to the search engine, Google's APIs) are
+    // sent to an address that can't exist, which Chromium answers itself:
+    // they reach nothing, whatever they are and however they're switched
+    // on. Pages still reach Google like any other site.
+    for name in ["google-base-url", "google-apis-url", "gaia-url", "lso-url"] {
+        set(name, "https://google.invalid/");
+    }
     // WebRTC never reveals the computer's own addresses, nor goes around a
     // proxy.
     set("force-webrtc-ip-handling-policy", "disable_non_proxied_udp");
@@ -123,11 +131,13 @@ fn privacy_switches(cl: &CommandLine) {
             // Everything through Tor; nothing looked up by this computer.
             set("proxy-server", &format!("socks5://{address}"));
             set("host-resolver-rules", "MAP * ~NOTFOUND , EXCLUDE 127.0.0.1");
+            // Not even to Tor.
+            set("proxy-bypass-list", "*.invalid");
         }
         host::Route::System => {
-            // Without Tor, .onion names are never sent to the computer's
-            // own name servers.
-            set("host-resolver-rules", "MAP *.onion ~NOTFOUND");
+            // Without Tor, .onion names (and the address above) are never
+            // sent to the computer's own name servers.
+            set("host-resolver-rules", "MAP *.onion ~NOTFOUND , MAP *.invalid ~NOTFOUND");
         }
     }
     let config = host::config_at_start();
