@@ -71,7 +71,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSTextFieldDele
         bar.placeholderString = "Search or address"
         bar.delegate = self
         bar.target = self
-        bar.action = #selector(go)
+        bar.action = #selector(goTyped)
         bar.lineBreakMode = .byTruncatingTail
         bar.cell?.isScrollable = true
         bar.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -418,7 +418,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSTextFieldDele
     @objc func reload() { current?.web.reload() }
     @objc func focusBar() { window?.makeFirstResponder(bar) }
 
-    @objc private func go() {
+    @objc private func goTyped() {
         let text = bar.stringValue.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else { return }
         let resolved = resolveAddress(text: text, searchUrl: WispCore.config()["search_url"] as? String ?? "")
