@@ -1,0 +1,42 @@
+[package]
+name = "wisp-windows"
+version = "0.1.0"
+edition = "2024"
+description = "Wisp for Windows: desktop Wisp's design on Chromium (CEF), with its own toolbar and menu"
+publish = false
+
+# Its own workspace: the root one is desktop Wisp (GTK).
+[workspace]
+
+# On Windows the browser is a DLL that CEF's bootstrap.exe (renamed Wisp.exe)
+# loads, so Chromium's sandbox can be used; elsewhere (to try it out) it's a
+# plain program.
+[lib]
+name = "wisp"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "wisp-cef"
+path = "src/main.rs"
+
+[features]
+default = ["sandbox"]
+sandbox = ["cef/sandbox"]
+
+[dependencies]
+cef = { version = "=158.1.0", default-features = false }
+wisp-ffi = { path = "../android/rust" }
+serde_json = "1.0.154"
+getrandom = "0.4.3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

@@ -1,0 +1,208 @@
+//! The core (wisp-core, on a thread of its own, as on Android), Wisp's
+//! folders, and the settings only Windows has (the route).
+//!
+//! The core's own requests (sync) go through Chromium, so they take the same
+//! route as the pages: through Tor when that's chosen.
+
+use cef::*;
+use serde_json::{Value as Json, json};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use wisp_ffi::{Core, Host};
+
+pub struct Dirs {
+    pub config: PathBuf,
+    pub data: PathBuf,
+    pub cache: PathBuf,
+}
+
+/// Wisp's folders: all in the computer's own (Local) AppData, never the
+/// Roaming one, which a company network copies to its servers. WISP_HOME,
+/// if set, holds them all instead (to try Wisp out without touching them).
+pub fn dirs() -> &'static Dirs {
+    static DIRS: OnceLock<Dirs> = OnceLock::new();
+    DIRS.get_or_init(|| {
+        let base = if let Some(home) = std::env::var_os("WISP_HOME") {
+            PathBuf::from(home)
+        } else if cfg!(windows) {
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Wisp")
+        } else {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share/wisp-cef")
+        };
+        let d = Dirs { config: base.join("config"), data: base.join("data"), cache: base.join("cache") };
+        for p in [&d.config, &d.data, &d.cache] {
+            let _ = std::fs::create_dir_all(p);
+        }
+        d
+    })
+}
+
+/// The built-in plugins' manifests, beside Wisp.
+fn plugin_dir() -> PathBuf {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.join("plugins"))).unwrap_or_default()
+}
+
+static CORE: OnceLock<Arc<Core>> = OnceLock::new();
+static CONFIG_AT_START: OnceLock<Json> = OnceLock::new();
+
+pub fn core() -> &'static Arc<Core> {
+    CORE.get().expect("the core starts before Chromium")
+}
+
+/// Start the core and read the settings.
+pub fn start_core() {
+    let d = dirs();
+    let core = Core::new(
+        d.config.to_string_lossy().into_owned(),
+        d.data.to_string_lossy().into_owned(),
+        d.cache.to_string_lossy().into_owned(),
+        plugin_dir().to_string_lossy().into_owned(),
+        Arc::new(ChromiumHost),
+    );
+    let config = core.config_json().ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Json::Null);
+    let _ = CORE.set(core);
+    let _ = CONFIG_AT_START.set(config);
+}
+
+/// The settings as they were when Wisp started (what Chromium was started
+/// with).
+pub fn config_at_start() -> &'static Json {
+    static NULL: Json = Json::Null;
+    CONFIG_AT_START.get().unwrap_or(&NULL)
+}
+
+/// The settings now. Waits for the core: not for every page load.
+pub fn config() -> Json {
+    core().config_json().ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Json::Null)
+}
+
+pub fn flag(config: &Json, key: &str, default: bool) -> bool {
+    config.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
+}
+
+// ---- the route ----
+
+#[derive(Clone, PartialEq)]
+pub enum Route {
+    /// The computer's own proxy settings, as desktop Wisp.
+    System,
+    /// Through Tor's SOCKS port (Tor Browser's is 127.0.0.1:9150).
+    Tor(String),
+}
+
+pub const DEFAULT_TOR: &str = "127.0.0.1:9150";
+
+struct WindowsSettings {
+    route: Route,
+    tor_address: String,
+}
+
+static WINDOWS: Mutex<Option<WindowsSettings>> = Mutex::new(None);
+static ROUTE_AT_START: OnceLock<Route> = OnceLock::new();
+
+fn windows_file() -> PathBuf {
+    dirs().config.join("windows.json")
+}
+
+pub fn load_windows_settings() {
+    let j: Json = std::fs::read(windows_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Json::Null);
+    let tor_address = j.get("tor").and_then(|v| v.as_str()).filter(|a| valid_address(a)).unwrap_or(DEFAULT_TOR).to_string();
+    let route = if j.get("route").and_then(|v| v.as_str()) == Some("tor") { Route::Tor(tor_address.clone()) } else { Route::System };
+    let _ = ROUTE_AT_START.set(route.clone());
+    *WINDOWS.lock().unwrap_or_else(|e| e.into_inner()) = Some(WindowsSettings { route, tor_address });
+}
+
+/// The route Chromium was started with.
+pub fn route() -> Route {
+    ROUTE_AT_START.get().cloned().unwrap_or(Route::System)
+}
+
+/// The route chosen (taken at the next start) and the Tor address.
+pub fn chosen_route() -> (bool, String) {
+    let w = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    match w.as_ref() {
+        Some(w) => (matches!(w.route, Route::Tor(_)), w.tor_address.clone()),
+        None => (false, DEFAULT_TOR.to_string()),
+    }
+}
+
+/// host:port, with the host a name or IPv4 address.
+pub fn valid_address(a: &str) -> bool {
+    let Some((host, port)) = a.rsplit_once(':') else { return false };
+    !host.is_empty()
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && port.parse::<u16>().map(|p| p > 0).unwrap_or(false)
+}
+
+pub fn set_route(tor: bool, address: &str) -> Result<(), String> {
+    if !valid_address(address) {
+        return Err("The Tor address is host:port, such as 127.0.0.1:9150.".into());
+    }
+    let j = json!({ "route": if tor { "tor" } else { "system" }, "tor": address });
+    let tmp = windows_file().with_extension("json.new");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&j).unwrap_or_default()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, windows_file()).map_err(|e| e.to_string())?;
+    let route = if tor { Route::Tor(address.to_string()) } else { Route::System };
+    *WINDOWS.lock().unwrap_or_else(|e| e.into_inner()) = Some(WindowsSettings { route, tor_address: address.to_string() });
+    Ok(())
+}
+
+// ---- the core's requests ----
+
+struct ChromiumHost;
+
+impl Host for ChromiumHost {
+    fn http(&self, id: u64, method: String, url: String, body: Option<String>) {
+        crate::to_ui(move || {
+            if !send(id, &method, &url, body) {
+                core().http_done(id, 0, Vec::new(), Some("the request couldn't be made".into()));
+            }
+        });
+    }
+}
+
+fn send(id: u64, method: &str, url: &str, body: Option<String>) -> bool {
+    if !url.starts_with("https://") && !(url.starts_with("http://") && url.contains(".onion")) {
+        return false;
+    }
+    let Some(mut request) = request_create() else { return false };
+    request.set_url(Some(&CefString::from(url)));
+    request.set_method(Some(&CefString::from(method)));
+    if let Some(body) = body {
+        let (Some(mut post), Some(mut element)) = (post_data_create(), post_data_element_create()) else { return false };
+        element.set_to_bytes(body.len(), body.as_ptr());
+        post.add_element(Some(&mut element));
+        request.set_post_data(Some(&mut post));
+        request.set_header_by_name(Some(&CefString::from("Content-Type")), Some(&CefString::from("application/json")), 1);
+    }
+    let mut client = Answer::new(id, Arc::new(Mutex::new(Vec::new())));
+    urlrequest_create(Some(&mut request), Some(&mut client), None).is_some()
+}
+
+wrap_urlrequest_client! {
+    struct Answer {
+        id: u64,
+        body: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl UrlrequestClient {
+        fn on_download_data(&self, _request: Option<&mut Urlrequest>, data: *const u8, data_length: usize) {
+            if data.is_null() {
+                return;
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(data, data_length) };
+            self.body.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(bytes);
+        }
+
+        fn on_request_complete(&self, request: Option<&mut Urlrequest>) {
+            let body = std::mem::take(&mut *self.body.lock().unwrap_or_else(|e| e.into_inner()));
+            let Some(request) = request else { return };
+            if request.request_status() == UrlrequestStatus::SUCCESS {
+                let status = request.response().map(|r| r.status()).unwrap_or(0);
+                core().http_done(self.id, status.clamp(0, 999) as u16, body, None);
+            } else {
+                core().http_done(self.id, 0, Vec::new(), Some("the network request failed".into()));
+            }
+        }
+    }
+}
