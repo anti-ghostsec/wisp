@@ -97,6 +97,8 @@ fn privacy_switches(cl: &CommandLine) {
         "disable-sync",
         "disable-client-side-phishing-detection",
         "disable-default-apps",
+        // Not even the spellcheck dictionaries' download.
+        "disable-spell-checking",
         "disable-gpu-shader-disk-cache",
         "no-pings",
         "no-first-run",
