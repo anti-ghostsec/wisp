@@ -1725,9 +1725,9 @@ impl BrowserWindow {
         dialog.present();
     }
 
-    /// The ☰ menu: a short menu, as on Android, with the rest in submenus
-    /// that slide in (View, Privacy & security, Plugins, More) instead of
-    /// one long panel of switches and buttons.
+    /// The ☰ menu: a short menu, as on Android. What's used most is on it;
+    /// the rest is in submenus (Privacy & security, Plugins, More) that open
+    /// beside it, as Android's do, rather than one long panel.
     fn build_menu(self: &Rc<Self>) -> gtk::Popover {
         self.install_menu_actions();
         let item = |label: &str, action: &str| gio::MenuItem::new(Some(label), Some(action));
@@ -1743,8 +1743,6 @@ impl BrowserWindow {
             }
             m
         };
-
-        let view = section(&[item("Show bookmarks bar", "win.opt-bookmarks-bar"), item("Dark browser (pages unchanged)", "win.opt-dark-ui")]);
 
         let identify = gio::Menu::new();
         for preset in useragent::PRESETS {
@@ -1766,16 +1764,13 @@ impl BrowserWindow {
             ]),
         );
         privacy.append_submenu(Some("Identify as"), &identify);
-        privacy.append_section(
-            None,
-            &section(&[item("Wisp password…", "win.menu-password"), item("Clear cookies, site data and history", "win.clear-data")]),
-        );
 
         let plugins = gio::Menu::new();
         plugins.append_item(&custom("plugins"));
         plugins.append_section(None, &section(&[item("Install plugin…", "win.menu-install-plugin"), item("Open plugin folder", "win.open-plugin-folder")]));
 
         let more = gio::Menu::new();
+        more.append_section(None, &section(&[item("Dark browser (pages unchanged)", "win.opt-dark-ui")]));
         more.append_section(
             None,
             &section(&[
@@ -1783,7 +1778,6 @@ impl BrowserWindow {
                 item("Decode video on the graphics card (after a restart)", "win.opt-gpu-decode"),
             ]),
         );
-        more.append_section(None, &section(&[item("Sync account…", "win.menu-sync"), item("Settings…", "win.menu-settings")]));
 
         let menu = gio::Menu::new();
         menu.append_item(&custom("mode"));
@@ -1791,16 +1785,22 @@ impl BrowserWindow {
         if share::available() {
             first.push(item("Share page…", "win.share-page"));
         }
+        first.push(item("Show bookmarks bar", "win.opt-bookmarks-bar"));
         menu.append_section(None, &section(&first));
         let subs = gio::Menu::new();
-        subs.append_submenu(Some("View"), &view);
         subs.append_submenu(Some("Privacy & security"), &privacy);
         subs.append_submenu(Some("Plugins"), &plugins);
         subs.append_submenu(Some("More"), &more);
         menu.append_section(None, &subs);
+        menu.append_section(
+            None,
+            &section(&[item("Wisp password…", "win.menu-password"), item("Clear cookies, site data and history", "win.clear-data")]),
+        );
+        menu.append_section(None, &section(&[item("Sync account…", "win.menu-sync"), item("Settings…", "win.menu-settings")]));
         menu.append_section(None, &section(&[item("Quit Wisp", "win.quit")]));
 
-        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        // Submenus open beside the menu (NESTED), each its own popover.
+        let popover = gtk::PopoverMenu::from_model_full(&menu, gtk::PopoverMenuFlags::NESTED);
         // What's kept of browsing, in a line at the top.
         let mode_label = gtk::Label::builder()
             .wrap(true)
@@ -1816,7 +1816,11 @@ impl BrowserWindow {
         let plugin_list = gtk::Box::new(gtk::Orientation::Vertical, 2);
         plugin_list.set_margin_start(6);
         plugin_list.set_margin_end(6);
-        popover.add_child(&plugin_list, "plugins");
+        // The plugin list is in the Plugins submenu: its own popover, inside
+        // this one's widgets.
+        if !add_menu_child(&popover, &plugin_list, "plugins") {
+            eprintln!("wisp: the ☰ menu has no place for the plugin list");
+        }
         // Other windows may have changed settings and plugins since.
         let w = Rc::downgrade(self);
         popover.connect_show(move |_| {
@@ -4052,6 +4056,30 @@ thread_local! {
 /// Wisp's window in GTK's dark style, or not. Only its own widgets: the
 /// dark-theme setting isn't touched, so web pages aren't told to go dark
 /// (sites' own dark themes and inverted pages clashed).
+/// Put `child` where `menu`'s model has the custom item `id`: in the menu
+/// itself or in one of its submenus, which with NESTED are popovers of
+/// their own among its widgets.
+fn add_menu_child(menu: &gtk::PopoverMenu, child: &impl IsA<gtk::Widget>, id: &str) -> bool {
+    if menu.add_child(child, id) {
+        return true;
+    }
+    let mut todo: Vec<gtk::Widget> = vec![menu.clone().upcast()];
+    while let Some(w) = todo.pop() {
+        let mut c = w.first_child();
+        while let Some(child_w) = c {
+            if let Some(sub) = child_w.downcast_ref::<gtk::PopoverMenu>()
+                && sub != menu
+                && sub.add_child(child, id)
+            {
+                return true;
+            }
+            c = child_w.next_sibling();
+            todo.push(child_w);
+        }
+    }
+    false
+}
+
 /// What's kept of browsing, as the ☰ menu says at its top.
 fn mode_text(cfg: &Config) -> String {
     let kept: Vec<&str> = [(cfg.save_history, "history"), (cfg.restore_tabs, "tabs")]
