@@ -46,7 +46,7 @@ jobs:
           Expand-Archive dist/Wisp-Windows.zip -DestinationPath $t
           $env:WISP_HOME = Join-Path $t "home"
           New-Item -ItemType Directory -Force "$env:WISP_HOME/config" | Out-Null
-          '{"homepage":"about:blank"}' | Set-Content "$env:WISP_HOME/config/config.json"
+          '{"homepage":"about:blank","plugins":{"adblock":false}}' | Set-Content "$env:WISP_HOME/config/config.json"
           $p = Start-Process (Join-Path $t "Wisp/Wisp.exe") -PassThru
           Start-Sleep -Seconds 25
           $p.Refresh()

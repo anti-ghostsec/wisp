@@ -38,7 +38,7 @@ pub fn dirs() -> &'static Dirs {
 }
 
 /// The built-in plugins' manifests, beside Wisp.
-fn plugin_dir() -> PathBuf {
+pub fn plugin_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.join("plugins"))).unwrap_or_default()
 }
 
@@ -154,35 +154,54 @@ struct ChromiumHost;
 impl Host for ChromiumHost {
     fn http(&self, id: u64, method: String, url: String, body: Option<String>) {
         crate::to_ui(move || {
-            if !send(id, &method, &url, body) {
-                core().http_done(id, 0, Vec::new(), Some("the request couldn't be made".into()));
-            }
+            let done = move |r: Result<(u16, Vec<u8>), String>| match r {
+                Ok((status, body)) => core().http_done(id, status, body, None),
+                Err(e) => core().http_done(id, 0, Vec::new(), Some(e)),
+            };
+            send(&method, &url, body, Box::new(done));
         });
     }
 }
 
-fn send(id: u64, method: &str, url: &str, body: Option<String>) -> bool {
+type Done = Box<dyn FnOnce(Result<(u16, Vec<u8>), String>) + Send>;
+
+/// GET `url` through Chromium (the pages' route), on the UI thread.
+pub fn fetch(url: &str, done: impl FnOnce(Result<(u16, Vec<u8>), String>) + Send + 'static) {
+    send("GET", url, None, Box::new(done));
+}
+
+/// At most this much is read of an answer.
+const MAX_BODY: usize = 64 << 20;
+
+fn send(method: &str, url: &str, body: Option<String>, done: Done) {
     if !url.starts_with("https://") && !(url.starts_with("http://") && url.contains(".onion")) {
-        return false;
+        return done(Err("only https:// addresses".into()));
     }
-    let Some(mut request) = request_create() else { return false };
+    let Some(mut request) = request_create() else { return done(Err("the request couldn't be made".into())) };
     request.set_url(Some(&CefString::from(url)));
     request.set_method(Some(&CefString::from(method)));
     if let Some(body) = body {
-        let (Some(mut post), Some(mut element)) = (post_data_create(), post_data_element_create()) else { return false };
+        let (Some(mut post), Some(mut element)) = (post_data_create(), post_data_element_create()) else {
+            return done(Err("the request couldn't be made".into()));
+        };
         element.set_to_bytes(body.len(), body.as_ptr());
         post.add_element(Some(&mut element));
         request.set_post_data(Some(&mut post));
         request.set_header_by_name(Some(&CefString::from("Content-Type")), Some(&CefString::from("application/json")), 1);
     }
-    let mut client = Answer::new(id, Arc::new(Mutex::new(Vec::new())));
-    urlrequest_create(Some(&mut request), Some(&mut client), None).is_some()
+    let slot: Arc<Mutex<Option<Done>>> = Arc::new(Mutex::new(Some(done)));
+    let mut client = Answer::new(Arc::new(Mutex::new(Vec::new())), slot.clone());
+    if urlrequest_create(Some(&mut request), Some(&mut client), None).is_none() {
+        if let Some(done) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            done(Err("the request couldn't be made".into()));
+        }
+    }
 }
 
 wrap_urlrequest_client! {
     struct Answer {
-        id: u64,
         body: Arc<Mutex<Vec<u8>>>,
+        done: Arc<Mutex<Option<Done>>>,
     }
 
     impl UrlrequestClient {
@@ -191,17 +210,21 @@ wrap_urlrequest_client! {
                 return;
             }
             let bytes = unsafe { std::slice::from_raw_parts(data, data_length) };
-            self.body.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(bytes);
+            let mut body = self.body.lock().unwrap_or_else(|e| e.into_inner());
+            if body.len() + bytes.len() <= MAX_BODY {
+                body.extend_from_slice(bytes);
+            }
         }
 
         fn on_request_complete(&self, request: Option<&mut Urlrequest>) {
             let body = std::mem::take(&mut *self.body.lock().unwrap_or_else(|e| e.into_inner()));
-            let Some(request) = request else { return };
-            if request.request_status() == UrlrequestStatus::SUCCESS {
-                let status = request.response().map(|r| r.status()).unwrap_or(0);
-                core().http_done(self.id, status.clamp(0, 999) as u16, body, None);
-            } else {
-                core().http_done(self.id, 0, Vec::new(), Some("the network request failed".into()));
+            let Some(done) = self.done.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+            match request {
+                Some(r) if r.request_status() == UrlrequestStatus::SUCCESS => {
+                    let status = r.response().map(|r| r.status()).unwrap_or(0);
+                    done(Ok((status.clamp(0, 999) as u16, body)));
+                }
+                _ => done(Err("the network request failed".into())),
             }
         }
     }

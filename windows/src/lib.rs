@@ -10,8 +10,11 @@
 use cef::*;
 use std::sync::{Arc, Mutex};
 
+mod clipboard;
 mod host;
 mod pages;
+mod plugins;
+mod renderer;
 mod ui;
 
 /// Start Wisp, or (when Chromium starts it again as one of its helper
@@ -148,14 +151,20 @@ wrap_app! {
         fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
             // Wisp's own pages (wisp://settings...): shown only by Wisp, never
             // opened, framed or read by a web page.
+            // Plugins' pages (wisp-plugin://passwords/list.html) the same.
             if let Some(r) = registrar {
                 let options = SchemeOptions::STANDARD.get_raw() | SchemeOptions::SECURE.get_raw() | SchemeOptions::DISPLAY_ISOLATED.get_raw();
                 r.add_custom_scheme(Some(&CefString::from("wisp")), options as _);
+                r.add_custom_scheme(Some(&CefString::from("wisp-plugin")), options as _);
             }
         }
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
             Some(WispProcess::new())
+        }
+
+        fn render_process_handler(&self) -> Option<RenderProcessHandler> {
+            Some(renderer::Renderer::new())
         }
     }
 }
@@ -169,7 +178,10 @@ wrap_browser_process_handler! {
                 quiet_preferences(&ctx);
                 let mut factory = pages::Pages::new();
                 ctx.register_scheme_handler_factory(Some(&CefString::from("wisp")), None, Some(&mut factory));
+                let mut factory = pages::Pages::new();
+                ctx.register_scheme_handler_factory(Some(&CefString::from("wisp-plugin")), None, Some(&mut factory));
             }
+            plugins::load();
             ui::open_window();
         }
 
@@ -232,6 +244,12 @@ fn quiet_preferences(ctx: &RequestContext) {
 pub(crate) fn to_ui(f: impl FnOnce() + Send + 'static) {
     let mut task = SendTask::new(Arc::new(Mutex::new(Some(Box::new(f)))));
     post_task(ThreadId::UI, Some(&mut task));
+}
+
+/// The same, `ms` milliseconds from now.
+pub(crate) fn to_ui_after(ms: i64, f: impl FnOnce() + Send + 'static) {
+    let mut task = SendTask::new(Arc::new(Mutex::new(Some(Box::new(f)))));
+    post_delayed_task(ThreadId::UI, Some(&mut task), ms);
 }
 
 type SendJob = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;

@@ -33,6 +33,12 @@ const QUIT: i32 = 15;
 const MODE: i32 = 16;
 const SUB_PRIVACY: i32 = 17;
 const OPT_FIRST: i32 = 20;
+const SYNC: i32 = 18;
+const SUB_PLUGINS: i32 = 19;
+/// The ☰ menu's and toolbar's plugin entries (see `PLUGIN_COMMANDS`).
+const PLUGIN_FIRST: i32 = 1000;
+/// Chromium's first id for an embedder's own context menu items.
+const CONTEXT_FIRST: i32 = 26500;
 
 /// The ☰ menu's switches: setting, label, what it is when unset.
 const OPTIONS: &[(&str, &str, bool)] = &[
@@ -67,6 +73,7 @@ struct Ui {
     downloads: LabelButton,
     strip: Panel,
     plus: LabelButton,
+    plugin_bar: Panel,
     content: Panel,
     tabs: Vec<Tab>,
     current: i32,
@@ -79,6 +86,24 @@ thread_local! {
     static LIVE: Cell<usize> = const { Cell::new(0) };
     static CLOSING: Cell<bool> = const { Cell::new(false) };
     static SAVED: Cell<bool> = const { Cell::new(false) };
+    /// What the plugin entries of the ☰ menu and toolbar do.
+    static PLUGIN_COMMANDS: RefCell<Vec<PluginCommand>> = const { RefCell::new(Vec::new()) };
+    /// The plugins' items in the context menu last shown.
+    static CONTEXT_ITEMS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+#[derive(Clone)]
+enum PluginCommand {
+    Toggle(String),
+    Action(String, String),
+}
+
+fn plugin_command(c: PluginCommand) -> i32 {
+    PLUGIN_COMMANDS.with(|l| {
+        let mut l = l.borrow_mut();
+        l.push(c);
+        PLUGIN_FIRST + l.len() as i32 - 1
+    })
 }
 
 /// Addresses the user chose to open without HTTPS (wisp://insecure).
@@ -243,12 +268,14 @@ fn build(window: Window) {
     address.set_accessible_name(Some(&cs("Address")));
     let Some(downloads) = button("↓", "Downloads", DOWNLOADS, -1) else { return };
     downloads.set_visible(0);
+    let Some(plugin_bar) = panel_create(None) else { return };
+    plugin_bar.set_to_box_layout(Some(&box_settings(true, 2, 0)));
     let mut menu_delegate = MenuOpener::new();
     let Some(menu) = menu_button_create(Some(&mut menu_delegate), Some(&cs("☰"))) else { return };
     menu.set_tooltip_text(Some(&cs("Plugins and settings")));
     menu.set_accessible_name(Some(&cs("Menu")));
 
-    for v in [View::from(&back), View::from(&forward), View::from(&reload), View::from(&address), View::from(&downloads), View::from(&menu)] {
+    for v in [View::from(&back), View::from(&forward), View::from(&reload), View::from(&address), View::from(&downloads), View::from(&plugin_bar), View::from(&menu)] {
         add(&toolbar, v);
     }
     tl.set_flex_for_view(Some(&mut View::from(&address)), 1);
@@ -273,14 +300,110 @@ fn build(window: Window) {
             downloads,
             strip,
             plus,
+            plugin_bar,
             content,
             tabs: Vec::new(),
             current: -1,
             next_id: 1,
         })
     });
+    fill_plugin_bar();
     window.show();
     start_tabs();
+}
+
+/// Buttons for the enabled plugins' actions that sit in the toolbar.
+fn fill_plugin_bar() {
+    let Some((bar, window)) = with(|ui| (ui.plugin_bar.clone(), ui.window.clone())) else { return };
+    bar.remove_all_child_views();
+    for p in crate::plugins::enabled().iter().filter(|p| p.toolbar) {
+        for a in &p.actions {
+            let cmd = plugin_command(PluginCommand::Action(p.id.clone(), a.id.clone()));
+            if let Some(b) = button(crate::plugins::glyph(&a.icon), &a.label, cmd, -1) {
+                add(&bar, View::from(&b));
+            }
+        }
+    }
+    window.layout();
+}
+
+/// Plugins were turned on or off: the toolbar, and what open pages get.
+fn plugins_changed() {
+    fill_plugin_bar();
+    let payload = crate::plugins::renderer_payload();
+    let frames: Vec<Frame> = with(|ui| ui.tabs.iter().filter_map(|t| t.browser.as_ref().and_then(|b| b.main_frame())).collect()).unwrap_or_default();
+    for f in frames {
+        if let Some(mut m) = process_message_create(Some(&cs("wisp_plugins"))) {
+            if let Some(l) = m.argument_list() {
+                l.set_string(0, Some(&cs(&payload)));
+            }
+            f.send_process_message(ProcessId::RENDERER, Some(&mut m));
+        }
+    }
+    notify("Plugins changed: reload a page for it to have them.");
+}
+
+/// A plugin action: its page in a tab, or an "action" event to its
+/// scripts in the current page.
+fn plugin_action(plugin: &str, action: &str) {
+    let Some(p) = crate::plugins::get(plugin).filter(|p| p.enabled) else { return };
+    let Some(a) = p.actions.iter().find(|a| a.id == action) else { return };
+    if let Some(page) = &a.page {
+        open_tab(&p.page_url(page), true);
+        return;
+    }
+    let Some(b) = current_browser() else { return };
+    let (url, title) = current_tab();
+    let data = json!({ "id": a.id, "url": url, "title": title }).to_string();
+    if let Some(f) = b.main_frame() {
+        emit(&f, plugin, "action", &data);
+    }
+}
+
+fn emit(frame: &Frame, plugin: &str, kind: &str, data: &str) {
+    if let Some(mut m) = process_message_create(Some(&cs("wisp_emit"))) {
+        if let Some(l) = m.argument_list() {
+            l.set_string(0, Some(&cs(plugin)));
+            l.set_string(1, Some(&cs(kind)));
+            l.set_string(2, Some(&cs(data)));
+        }
+        frame.send_process_message(ProcessId::RENDERER, Some(&mut m));
+    }
+}
+
+/// For plugins: open a tab (their own pages in front).
+pub fn open_url(url: &str, front: bool) {
+    open_tab(url, front);
+}
+
+pub fn go_url(url: &str) {
+    match current_browser().and_then(|b| b.main_frame()) {
+        Some(f) => f.load_url(Some(&cs(url))),
+        None => open_tab(url, true),
+    }
+}
+
+/// The current tab's address and title.
+pub fn current_tab() -> (String, String) {
+    with(|ui| ui.tabs.iter().find(|t| t.id == ui.current).map(|t| (t.url.clone(), t.title.clone())))
+        .flatten()
+        .unwrap_or_default()
+}
+
+pub fn notify_text(text: &str) {
+    notify(text);
+}
+
+pub fn download(url: &str) {
+    if let Some(h) = current_browser().and_then(|b| b.host()) {
+        h.start_download(Some(&cs(url)));
+    }
+}
+
+/// Text to the clipboard. Kept out of Windows' clipboard history and
+/// cloud clipboard: a plugin's copies are passwords.
+pub fn copy(text: &str) {
+    crate::clipboard::set(text);
 }
 
 /// The window, as the panel it is.
@@ -374,7 +497,12 @@ fn open_tab(url: &str, select: bool) {
     let mut client = TabClient::new();
     let mut delegate = TabView::new(id);
     let settings = browser_settings();
-    let Some(view) = browser_view_create(Some(&mut client), Some(&cs(url)), Some(&settings), None, None, Some(&mut delegate)) else { return };
+    // What the tab's pages get of the plugins.
+    let mut extra = dictionary_value_create();
+    if let Some(d) = extra.as_ref() {
+        d.set_string(Some(&cs("wisp_plugins")), Some(&cs(&crate::plugins::renderer_payload())));
+    }
+    let Some(view) = browser_view_create(Some(&mut client), Some(&cs(url)), Some(&settings), extra.as_mut(), None, Some(&mut delegate)) else { return };
     let (Some(b), Some(close)) = (button("New tab", "", SELECT_TAB, id), button("×", "Close tab (Ctrl+W)", CLOSE_TAB, id)) else { return };
     b.set_minimum_size(Some(&Size { width: 120, height: 0 }));
     b.set_maximum_size(Some(&Size { width: 200, height: 0 }));
@@ -556,6 +684,21 @@ pub fn command(cmd: i32, tab: i32) {
                 w.close();
             }
         }
+        SYNC => open_tab("wisp://sync", true),
+        c if c >= PLUGIN_FIRST => {
+            let what = PLUGIN_COMMANDS.with(|l| l.borrow().get((c - PLUGIN_FIRST) as usize).cloned());
+            match what {
+                Some(PluginCommand::Toggle(id)) => {
+                    let on = !crate::plugins::get(&id).map(|p| p.enabled).unwrap_or(false);
+                    match crate::plugins::set_enabled(&id, on) {
+                        Ok(()) => plugins_changed(),
+                        Err(e) => notify(&e),
+                    }
+                }
+                Some(PluginCommand::Action(p, a)) => plugin_action(&p, &a),
+                None => {}
+            }
+        }
         OPT_TOR => {
             let (tor, address) = host::chosen_route();
             let _ = host::set_route(!tor, &address);
@@ -668,7 +811,14 @@ fn shortcut(e: &KeyEvent) -> bool {
         (CONTROL, 0x4A) => DOWNLOADS,     // Ctrl+J
         (ALT, 0x25) => BACK,              // Alt+Left
         (ALT, 0x27) => FORWARD,           // Alt+Right
-        _ => return false,
+        (m, key) => {
+            let hit = crate::plugins::enabled().iter().find_map(|p| {
+                p.actions.iter().find(|a| a.shortcut.as_deref().and_then(crate::plugins::shortcut) == Some((m, key))).map(|a| (p.id.clone(), a.id.clone()))
+            });
+            let Some((p, a)) = hit else { return false };
+            later(move || plugin_action(&p, &a));
+            return true;
+        }
     };
     later(move || command(cmd, -1));
     true
@@ -730,6 +880,8 @@ wrap_menu_button_delegate! {
     impl MenuButtonDelegate {
         fn on_menu_button_pressed(&self, menu_button: Option<&mut MenuButton>, screen_point: Option<&Point>, _lock: Option<&mut MenuButtonPressedLock>) {
             let Some(button) = menu_button else { return };
+            PLUGIN_COMMANDS.with(|l| l.borrow_mut().clear());
+            fill_plugin_bar();
             let mut commands = MenuCommands::new();
             let Some(mut model) = menu_model_create(Some(&mut commands)) else { return };
             fill_menu(&model);
@@ -756,10 +908,27 @@ fn fill_menu(m: &MenuModel) {
         p.add_check_item(OPT_TOR, Some(&cs("Through Tor (after a restart)")));
         p.set_checked(OPT_TOR, host::chosen_route().0 as c_int);
     }
+    if let Some(sub) = m.add_sub_menu(SUB_PLUGINS, Some(&cs("Plugins"))) {
+        let all = crate::plugins::all();
+        for p in &all {
+            let id = plugin_command(PluginCommand::Toggle(p.id.clone()));
+            sub.add_check_item(id, Some(&cs(&p.name)));
+            sub.set_checked(id, p.enabled as c_int);
+        }
+        let actions: Vec<_> = all.iter().filter(|p| p.enabled).flat_map(|p| p.actions.iter().map(move |a| (p.id.clone(), a))).collect();
+        if !actions.is_empty() {
+            sub.add_separator();
+            for (pid, a) in actions {
+                let id = plugin_command(PluginCommand::Action(pid, a.id.clone()));
+                sub.add_item(id, Some(&cs(&a.label)));
+            }
+        }
+    }
     m.add_separator();
     m.add_item(PASSWORD, Some(&cs("Wisp password…")));
     m.add_item(CLEAR, Some(&cs("Clear cookies, cache and history")));
     m.add_separator();
+    m.add_item(SYNC, Some(&cs("Sync account…")));
     m.add_item(SETTINGS, Some(&cs("Settings…")));
     m.add_separator();
     m.add_item(QUIT, Some(&cs("Quit Wisp")));
@@ -839,6 +1008,44 @@ wrap_client! {
 
         fn request_handler(&self) -> Option<RequestHandler> {
             Some(Navigation::new())
+        }
+
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
+            Some(PageMenu::new())
+        }
+
+        fn on_process_message_received(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, source_process: ProcessId, message: Option<&mut ProcessMessage>) -> c_int {
+            if source_process != ProcessId::RENDERER {
+                return 0;
+            }
+            let (Some(frame), Some(message)) = (frame, message) else { return 0 };
+            if s(&message.name()) != "wisp_call" {
+                return 0;
+            }
+            let Some(list) = message.argument_list() else { return 1 };
+            let text = |i: usize| s(&list.string(i));
+            let (plugin, op, args, id) = (text(0), text(1), text(2), list.int(3));
+            // Where the call came from, as Chromium knows it.
+            let page = s(&frame.url());
+            let frame = SendFrame(frame.clone());
+            std::thread::spawn(move || {
+                let result = crate::plugins::call(&plugin, &op, &args, &page);
+                crate::to_ui(move || {
+                    let frame = frame;
+                    let Some(mut m) = process_message_create(Some(&cs("wisp_reply"))) else { return };
+                    if let Some(l) = m.argument_list() {
+                        l.set_string(0, Some(&cs(&plugin)));
+                        l.set_int(1, id);
+                        l.set_bool(2, result.is_ok() as c_int);
+                        l.set_string(3, Some(&cs(&match result {
+                            Ok(v) => v,
+                            Err(e) => e,
+                        })));
+                    }
+                    frame.0.send_process_message(ProcessId::RENDERER, Some(&mut m));
+                });
+            });
+            1
         }
 
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
@@ -1022,6 +1229,85 @@ wrap_load_handler! {
     }
 }
 
+/// A frame, moved to the thread that answers a plugin's call and back (CEF's
+/// objects are reference-counted across threads; this one is only used
+/// again on the UI thread).
+struct SendFrame(Frame);
+unsafe impl Send for SendFrame {}
+
+wrap_context_menu_handler! {
+    struct PageMenu {}
+
+    impl ContextMenuHandler {
+        fn on_before_context_menu(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, params: Option<&mut ContextMenuParams>, model: Option<&mut MenuModel>) {
+            let (Some(params), Some(model)) = (params, model) else { return };
+            let editable = params.is_editable() == 1;
+            let link = !s(&params.link_url()).is_empty();
+            let mut items = Vec::new();
+            for p in crate::plugins::enabled() {
+                for item in &p.menu {
+                    let fits = item.contexts.iter().any(|c| match c.as_str() {
+                        "editable" => editable,
+                        "link" => link,
+                        "page" => true,
+                        _ => false,
+                    });
+                    if fits {
+                        items.push((p.id.clone(), item.id.clone(), item.label.clone()));
+                    }
+                }
+            }
+            if items.is_empty() {
+                return;
+            }
+            model.add_separator();
+            let mut kept = Vec::new();
+            for (i, (pid, iid, label)) in items.into_iter().enumerate() {
+                model.add_item(CONTEXT_FIRST + i as i32, Some(&cs(&label)));
+                kept.push((pid, iid));
+            }
+            CONTEXT_ITEMS.with(|c| *c.borrow_mut() = kept);
+        }
+
+        fn on_context_menu_command(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, params: Option<&mut ContextMenuParams>, command_id: c_int, _event_flags: EventFlags) -> c_int {
+            let Some(i) = command_id.checked_sub(CONTEXT_FIRST).filter(|i| *i >= 0) else { return 0 };
+            let Some((plugin, item)) = CONTEXT_ITEMS.with(|c| c.borrow().get(i as usize).cloned()) else { return 0 };
+            let (Some(frame), Some(params)) = (frame, params) else { return 1 };
+            let tab = browser.and_then(|b| tab_of(b)).unwrap_or(0);
+            let (page_url, page_title) = current_tab();
+            let link = s(&params.link_url());
+            let data = json!({
+                "id": item,
+                "tabId": tab,
+                "pageUrl": page_url,
+                "pageTitle": page_title,
+                "linkUrl": if link.is_empty() { Json::Null } else { Json::String(link) },
+                "mediaUrl": Json::Null,
+            })
+            .to_string();
+            emit(frame, &plugin, "context-menu", &data);
+            1
+        }
+    }
+}
+
+wrap_resource_request_handler! {
+    struct Blocking {}
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>, _callback: Option<&mut Callback>) -> ReturnValue {
+            let Some(r) = request else { return ReturnValue::CONTINUE };
+            let url = s(&r.url());
+            let page = frame.map(|f| s(&f.url())).filter(|u| !u.is_empty()).unwrap_or_else(|| s(&r.first_party_for_cookies()));
+            if crate::plugins::blocked(&url, &page, r.resource_type()) {
+                ReturnValue::CANCEL
+            } else {
+                ReturnValue::CONTINUE
+            }
+        }
+    }
+}
+
 wrap_request_handler! {
     struct Navigation {}
 
@@ -1059,6 +1345,10 @@ wrap_request_handler! {
                 }
                 _ => 0,
             }
+        }
+
+        fn resource_request_handler(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _request: Option<&mut Request>, _is_navigation: c_int, _is_download: c_int, _request_initiator: Option<&CefString>, _disable_default_handling: Option<&mut c_int>) -> Option<ResourceRequestHandler> {
+            Some(Blocking::new())
         }
 
         fn on_open_urlfrom_tab(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, target_url: Option<&CefString>, _target_disposition: WindowOpenDisposition, _user_gesture: c_int) -> c_int {

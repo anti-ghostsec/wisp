@@ -87,6 +87,8 @@ impl Form {
 /// What a page answers with.
 struct Answer {
     status: i32,
+    mime: &'static str,
+    csp: &'static str,
     redirect: Option<String>,
     html: Vec<u8>,
     pos: usize,
@@ -123,7 +125,19 @@ fn notice(msg: Option<Result<String, String>>) -> String {
     }
 }
 
+/// Wisp's own pages: no scripts at all, and forms only to Wisp.
+const PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; form-action wisp:; base-uri 'none'; frame-ancestors 'none'";
+/// Plugins' pages: their scripts are the plugin's own (put in by Wisp), and
+/// they reach nothing on the network themselves.
+const PLUGIN_CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+
 fn answer(url: &str, method: &str, body: &str) -> Answer {
+    if url.starts_with("wisp-plugin://") {
+        return match crate::plugins::plugin_file(url) {
+            Some((data, mime)) if method == "GET" => Answer { status: 200, mime, csp: PLUGIN_CSP, redirect: None, html: data, pos: 0 },
+            _ => html(404, page("Not found", "<p>No such page.</p>")),
+        };
+    }
     let rest = url.strip_prefix("wisp://").unwrap_or("");
     let (name, query) = rest.split_once('?').unwrap_or((rest, ""));
     let name = name.trim_end_matches('/');
@@ -141,13 +155,14 @@ fn answer(url: &str, method: &str, body: &str) -> Answer {
         "unlock" => unlock(posted.then_some(&form)),
         "downloads" => html(200, crate::ui::downloads_page()),
         "clear" => clear(posted),
+        "sync" => sync(posted.then_some(&form)),
         "insecure" => insecure(query.get("url").unwrap_or(""), posted),
         _ => html(404, page("Not found", "<p>Wisp has no such page.</p>")),
     }
 }
 
 fn html(status: i32, s: String) -> Answer {
-    Answer { status, redirect: None, html: s.into_bytes(), pos: 0 }
+    Answer { status, mime: "text/html", csp: PAGE_CSP, redirect: None, html: s.into_bytes(), pos: 0 }
 }
 
 fn history(form: Option<&Form>) -> Answer {
@@ -339,6 +354,60 @@ fn clear(posted: bool) -> Answer {
     html(200, page("Clear cookies, cache and history", &body))
 }
 
+/// The xBrowserSync account bookmarks and passwords sync with, as on the
+/// other Wisps: the same ID and password on each device share them.
+fn sync(form: Option<&Form>) -> Answer {
+    let unlocked = core().vault_status().map(|s| s.unlocked).unwrap_or(false);
+    if !unlocked {
+        return html(200, page("Sync account", "<p>Unlock Wisp first: the sync login is kept with what Wisp keeps (☰ → Wisp password).</p>"));
+    }
+    let mut msg = None;
+    if let Some(f) = form {
+        let service = f.get("service").unwrap_or("").trim().to_string();
+        msg = Some(if f.has("create") {
+            core()
+                .sync_create_account(service)
+                .map(|_| "Created and connected. Use this sync ID and password on your other devices.".to_string())
+                .map_err(|e| format!("Couldn't create an account: {e}"))
+        } else {
+            let id = f.get("id").unwrap_or("").trim().to_string();
+            let password = f.get("password").unwrap_or("").to_string();
+            if id.is_empty() || password.is_empty() {
+                Err("Enter a sync ID and password.".to_string())
+            } else {
+                core()
+                    .sync_use_account(service, id, password)
+                    .map(|_| "Connected. Bookmarks and passwords now sync with this account.".to_string())
+                    .map_err(|e| format!("Couldn't use this account: {e}"))
+            }
+        });
+    }
+    let account = core().sync_account().ok().flatten();
+    let pending = core().sync_pending().unwrap_or(0);
+    let mut body = notice(msg);
+    body.push_str(&match &account {
+        Some(_) if pending > 0 => format!("<p>Connected. {pending} change(s) waiting to be sent.</p>"),
+        Some(_) => "<p>Connected.</p>".to_string(),
+        None => "<p>Not set up: bookmarks and passwords stay on this computer, and no sync service is contacted. \
+                 <b>Create new</b> makes an account on the service below; <b>Use this account</b> connects to yours. \
+                 Either sends what's kept here, encrypted on this computer first (AES-256-GCM, with a key made from the \
+                 password): the service never sees it.</p>"
+            .to_string(),
+    });
+    let service = account.as_ref().map(|a| a.service.clone()).unwrap_or_else(wisp_ffi::default_sync_service);
+    body.push_str(&format!(
+        "<form method=post>{}<label>Service<input type=text name=service value=\"{}\"></label>\
+         <label>Sync ID<input type=text name=id value=\"{}\" autocomplete=off></label>\
+         <label>Password<input type=password name=password value=\"{}\" autocomplete=off></label>\
+         <button name=use value=1>Use this account</button><button name=create value=1>Create new</button></form>",
+        secret_field(),
+        esc(&service),
+        esc(account.as_ref().map(|a| a.id.as_str()).unwrap_or("")),
+        esc(account.as_ref().map(|a| a.password.as_str()).unwrap_or("")),
+    ));
+    html(200, page("Sync account", &body))
+}
+
 /// An address only reachable without encryption.
 fn insecure(url: &str, posted: bool) -> Answer {
     if !url.starts_with("http://") {
@@ -346,7 +415,7 @@ fn insecure(url: &str, posted: bool) -> Answer {
     }
     if posted {
         crate::ui::allow_insecure(url);
-        return Answer { status: 303, redirect: Some(url.to_string()), html: Vec::new(), pos: 0 };
+        return Answer { status: 303, mime: "text/html", csp: PAGE_CSP, redirect: Some(url.to_string()), html: Vec::new(), pos: 0 };
     }
     let body = format!(
         "<p>{} can't be reached securely (HTTPS). Without it, anyone on the way (the network, the \
@@ -427,15 +496,11 @@ wrap_resource_handler! {
             let Some(a) = guard.as_ref() else { return };
             if let Some(r) = response {
                 r.set_status(a.status);
-                r.set_mime_type(Some(&CefString::from("text/html")));
-                r.set_charset(Some(&CefString::from("utf-8")));
-                r.set_header_by_name(
-                    Some(&CefString::from("Content-Security-Policy")),
-                    Some(&CefString::from(
-                        "default-src 'none'; style-src 'unsafe-inline'; form-action wisp:; base-uri 'none'; frame-ancestors 'none'",
-                    )),
-                    1,
-                );
+                r.set_mime_type(Some(&CefString::from(a.mime)));
+                if a.mime.starts_with("text/") {
+                    r.set_charset(Some(&CefString::from("utf-8")));
+                }
+                r.set_header_by_name(Some(&CefString::from("Content-Security-Policy")), Some(&CefString::from(a.csp)), 1);
                 r.set_header_by_name(Some(&CefString::from("Cache-Control")), Some(&CefString::from("no-store")), 1);
                 r.set_header_by_name(Some(&CefString::from("Referrer-Policy")), Some(&CefString::from("no-referrer")), 1);
             }

@@ -28,6 +28,12 @@ cef = { version = "=158.1.0", default-features = false }
 wisp-ffi = { path = "../android/rust" }
 serde_json = "1.0.154"
 getrandom = "0.4.3"
+regex = "1"
+# Brave's engine for Adblock Plus / EasyList filter lists (no network of its own).
+adblock = { version = "0.13.6", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole"] }
 
 [profile.release]
 lto = true
