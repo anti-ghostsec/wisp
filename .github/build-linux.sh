@@ -12,7 +12,8 @@
 # workflow runs it in a debian:trixie container, so Wisp runs on that
 # release's WebKitGTK and GTK); run as anyone else, it only builds and packs.
 #
-# OUT gets wisp-linux-x86_64.tar.gz (wisp/wisp, wisp/plugins/, wisp/commit),
+# OUT gets wisp-linux-x86_64.tar.gz (wisp/wisp, wisp/plugins/, wisp/lib/gio/
+# (its TLS module), wisp/commit),
 # its .sha256, and wisp-commit: the commit built, for checking without
 # downloading the rest. The workflow then signs the archive (minisign).
 
@@ -68,6 +69,13 @@ pack=$(mktemp -d)
 mkdir "$pack/wisp"
 install -m 755 "$here/target/release/wisp" "$pack/wisp/wisp"
 cp -r "$here/plugins" "$pack/wisp/plugins"
+# The OpenSSL TLS module, for HTTPS keys agreed with ML-KEM too
+# (build-tls-module.sh says why). Built where the build tools can be
+# installed (the release workflow's container); a build of your own
+# without it uses GnuTLS, as Debian's GLib does.
+if [ "$(id -u)" = 0 ]; then
+    sh "$here/.github/build-tls-module.sh" "$pack/wisp/lib/gio"
+fi
 find "$pack/wisp/plugins" -name __pycache__ -prune -exec rm -rf {} +
 chmod -R u=rwX,go=rX "$pack/wisp"
 echo "$commit" >"$pack/wisp/commit"

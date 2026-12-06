@@ -367,6 +367,17 @@ A plugin you install with the same id as a built-in one (case, `-` and `_`
 not counting) never replaces it: it's left out, and Wisp says so. See
 [PLUGINS.md](PLUGINS.md) to write your own.
 
+## HTTPS keys and ML-KEM
+
+The Linux build brings glib-networking's OpenSSL module (`lib/gio`, built
+from Debian's source by `.github/build-tls-module.sh`), and Wisp uses it for
+its pages' HTTPS in place of Debian's GnuTLS, which is built without ML-KEM.
+Keys are then agreed with X25519 and ML-KEM-768 together, as in Chrome and
+Firefox, so traffic recorded today stays secret even if elliptic curves are
+broken one day; servers that don't know ML-KEM get X25519 as before. The
+cryptography is Debian's OpenSSL, with Debian's security updates. To go
+back to GnuTLS, start Wisp with `GIO_USE_TLS=gnutls`.
+
 ## Releases
 
 Every push to `main` that passes clippy (warnings count) and the tests is

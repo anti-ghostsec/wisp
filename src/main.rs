@@ -49,6 +49,10 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::SUCCESS;
     }
 
+    // First, before GLib, libsoup or WebKit could pick a TLS backend or
+    // start a thread.
+    configure_tls();
+
     // wisp-core: its folders, and GLib's main loop and libsoup to run on.
     config::set_dirs(config::Dirs {
         config: glib::user_config_dir().join(config::APP_NAME),
@@ -253,6 +257,34 @@ fn configure_rendering(cfg: &config::Config) {
             // SAFETY: no other threads exist yet.
             unsafe { std::env::set_var(key, value) };
         }
+    }
+}
+
+/// HTTPS through OpenSSL when Wisp's build brought glib-networking's OpenSSL
+/// module (lib/gio, next to the program; .github/build-tls-module.sh): its
+/// keys are agreed with X25519 and ML-KEM together, where Debian's GnuTLS
+/// uses X25519 alone. The web pages' network process, started by WebKit,
+/// inherits this. Without the module, or with GIO_USE_TLS set by the user,
+/// it's GLib's own choice, as before.
+fn configure_tls() {
+    if std::env::var_os("GIO_USE_TLS").is_some() {
+        return;
+    }
+    let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("lib").join("gio"))) else {
+        return;
+    };
+    if !dir.join("libgioopenssl.so").is_file() {
+        return;
+    }
+    let mut modules = std::ffi::OsString::from(dir.as_os_str());
+    if let Some(more) = std::env::var_os("GIO_EXTRA_MODULES").filter(|m| !m.is_empty()) {
+        modules.push(":");
+        modules.push(more);
+    }
+    // SAFETY: no other threads exist yet.
+    unsafe {
+        std::env::set_var("GIO_EXTRA_MODULES", modules);
+        std::env::set_var("GIO_USE_TLS", "openssl");
     }
 }
 
