@@ -7,6 +7,11 @@ name: Release
 on:
   push:
     branches: [main]
+    # Work on Wisp for macOS and iOS (built by apple.yml, not released yet)
+    # doesn't make a release of the others.
+    paths-ignore:
+      - "apple/**"
+      - ".github/workflows/apple.yml"
   workflow_dispatch:
 
 # Only the jobs that publish may write to the repository.

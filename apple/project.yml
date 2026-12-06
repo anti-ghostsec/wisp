@@ -1,0 +1,70 @@
+# Wisp for macOS and iOS, for XcodeGen (apple/build-apple.sh makes the
+# Xcode project from this, after building the core and its Swift bindings
+# into apple/Generated and apple/lib).
+name: Wisp
+options:
+  bundleIdPrefix: io.github.wisp
+  deploymentTarget:
+    iOS: "14.0"
+    macOS: "11.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    SWIFT_INCLUDE_PATHS: $(SRCROOT)/Generated
+    OTHER_LDFLAGS: -lwisp_ffi
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Nothing sent to Apple about crashes or use from here.
+    ENABLE_BITCODE: "NO"
+targets:
+  WispIOS:
+    type: application
+    platform: iOS
+    sources:
+      - Shared
+      - iOS
+      - Generated/wisp_ffi.swift
+      - path: Generated/plugins
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: Wisp
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.wisp.Browser
+        LIBRARY_SEARCH_PATHS: $(SRCROOT)/lib/ios
+        TARGETED_DEVICE_FAMILY: "1,2"
+    info:
+      path: iOS/Info.plist
+      properties:
+        CFBundleDisplayName: Wisp
+        UILaunchScreen: {}
+        UIRequiresFullScreen: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        ITSAppUsesNonExemptEncryption: false
+  WispMac:
+    type: application
+    platform: macOS
+    sources:
+      - Shared
+      - macOS
+      - Generated/wisp_ffi.swift
+      - path: Generated/plugins
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: Wisp
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.wisp.Browser
+        LIBRARY_SEARCH_PATHS: $(SRCROOT)/lib/macos
+        ARCHS: "arm64 x86_64"
+        ONLY_ACTIVE_ARCH: "NO"
+    info:
+      path: macOS/Info.plist
+      properties:
+        CFBundleDisplayName: Wisp
+        NSPrincipalClass: NSApplication
+        LSApplicationCategoryType: public.app-category.productivity
+        NSHighResolutionCapable: true

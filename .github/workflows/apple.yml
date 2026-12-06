@@ -1,0 +1,36 @@
+# Wisp for macOS and iOS, built on GitHub's macOS runner (apple/build-apple.sh)
+# and kept as the run's download, not published: these are tried out before
+# they're released.
+name: Apple
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apple/**"
+      - "android/rust/**"
+      - "core/**"
+      - "plugins/**"
+      - ".github/workflows/apple.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: sh apple/build-apple.sh dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wisp-apple
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
