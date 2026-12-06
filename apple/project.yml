@@ -44,6 +44,9 @@ targets:
         UIRequiresFullScreen: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: false
+        # Plain-HTTP pages load only when HTTPS only is off (WebKit's own
+        # rule otherwise refuses them all).
+        NSAppTransportSecurity: { NSAllowsArbitraryLoadsInWebContent: true }
   WispMac:
     type: application
     platform: macOS
@@ -68,3 +71,4 @@ targets:
         NSPrincipalClass: NSApplication
         LSApplicationCategoryType: public.app-category.productivity
         NSHighResolutionCapable: true
+        NSAppTransportSecurity: { NSAllowsArbitraryLoadsInWebContent: true }
