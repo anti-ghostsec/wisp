@@ -380,3 +380,17 @@ no older than the one installed. To check a download yourself:
 ```sh
 minisign -Vm wisp-linux-x86_64.tar.gz -P RWS1Mw19uE/JOmQzjVNTTIz4ovqKsQOkMSWd9AU3s9+ZtFdMRe3qCd1P
 ```
+
+Each build is also signed a second time, with SLH-DSA (FIPS 205), which
+rests on hash functions alone, so a weakness found in elliptic curves
+(minisign's Ed25519) doesn't let anyone forge a build: FerroOS's updater
+takes one only if both signatures check out against [minisign.pub](minisign.pub)
+and [slh-dsa.pub](slh-dsa.pub). The `.pqsig` file's first line is what's
+signed (`pq-v1 wisp COMMIT TIME SHA512`, the last the download's
+`sha512sum`), the second the signature. With OpenSSL 3.5 or newer:
+
+```sh
+head -n1 wisp-linux-x86_64.tar.gz.pqsig | tr -d '\n' >s
+tail -n1 wisp-linux-x86_64.tar.gz.pqsig | base64 -d >sig
+openssl pkeyutl -verify -pubin -inkey slh-dsa.pub -rawin -in s -sigfile sig
+```

@@ -91,6 +91,38 @@ jobs:
           # Signed with the key the updater trusts, not some other one.
           minisign -V -p minisign.pub -m dist/wisp-linux-x86_64.tar.gz
 
+      # And again with Wisp's second key, SLH-DSA (FIPS 205), which rests
+      # on hash functions alone: a break in elliptic curves (minisign's
+      # Ed25519), by mathematics or a quantum computer, isn't one in it.
+      # FerroOS's updater takes a build only with both. The first line of
+      # the .pqsig is what's signed ("pq-v1 wisp COMMIT TIME SHA512"), the
+      # second the signature. OpenSSL 3.5 or newer does SLH-DSA; the
+      # runner's is older, so it's done in Debian 13 (pinned by digest).
+      - name: Sign again (SLH-DSA)
+        env:
+          SLH_DSA_SECRET_KEY: ${{ secrets.SLH_DSA_SECRET_KEY }}
+        run: |
+          set -eu
+          [ -n "$SLH_DSA_SECRET_KEY" ] || { echo "SLH_DSA_SECRET_KEY isn't set: no release without both signatures" >&2; exit 1; }
+          WHEN=$(git log -1 --format=%ct "$GITHUB_SHA")
+          export WHEN
+          docker run --rm -e SLH_DSA_SECRET_KEY -e WHEN -e GITHUB_SHA -v "$PWD:/w" -w /w \
+            debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 sh -euc '
+              apt-get update -q >/dev/null
+              apt-get install -y -q --no-install-recommends openssl >/dev/null
+              key=$(mktemp)
+              trap "rm -f \"$key\"" EXIT
+              printf "%s\n" "$SLH_DSA_SECRET_KEY" >"$key"
+              f=dist/wisp-linux-x86_64.tar.gz
+              sum=$(sha512sum "$f" | cut -d" " -f1)
+              printf "pq-v1 wisp %s %s %s" "$GITHUB_SHA" "$WHEN" "$sum" >/tmp/statement
+              openssl pkeyutl -sign -inkey "$key" -rawin -in /tmp/statement -out /tmp/sig
+              # Signed with the key the updater trusts, not some other one.
+              openssl pkeyutl -verify -pubin -inkey slh-dsa.pub -rawin -in /tmp/statement -sigfile /tmp/sig
+              { cat /tmp/statement; echo; base64 -w0 /tmp/sig; echo; } >"$f.pqsig"
+              chmod 644 "$f.pqsig"'
+          cp slh-dsa.pub dist/wisp-slh-dsa.pub
+
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -100,7 +132,7 @@ jobs:
             --title "Wisp $short" \
             --notes "Wisp for Linux (x86-64), built from $GITHUB_SHA on Debian trixie. Signed with minisign: minisign -Vm wisp-linux-x86_64.tar.gz -P $(tail -1 minisign.pub)" \
             dist/wisp-linux-x86_64.tar.gz dist/wisp-linux-x86_64.tar.gz.sha256 \
-            dist/wisp-linux-x86_64.tar.gz.minisig dist/wisp-commit
+            dist/wisp-linux-x86_64.tar.gz.minisig dist/wisp-linux-x86_64.tar.gz.pqsig dist/wisp-slh-dsa.pub dist/wisp-commit
 
   # Wisp for Android, added to the same release once the Linux build is out:
   # an Android build that fails never holds up FerroOS's updates. Phones run
