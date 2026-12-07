@@ -51,6 +51,11 @@ pub fn run(args: &args::Args, sandbox_info: *mut u8) -> i32 {
 
     let settings = Settings {
         no_sandbox: (!cfg!(feature = "sandbox")) as _,
+        // Chromium's switches can't be given on Wisp's command line (a
+        // changed shortcut can't open a debugging port, change the proxy
+        // or switch off what Wisp switches off). A debug build, for working
+        // on Wisp, still takes them.
+        command_line_args_disabled: (!cfg!(debug_assertions)) as _,
         // No logs. (A debug build, for working on Wisp, writes them to the
         // terminal if WISP_LOG is set.)
         log_severity: if cfg!(debug_assertions) && std::env::var_os("WISP_LOG").is_some() { LogSeverity::INFO } else { LogSeverity::DISABLE },

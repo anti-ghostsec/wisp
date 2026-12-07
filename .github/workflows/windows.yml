@@ -47,10 +47,7 @@ jobs:
           $env:WISP_HOME = Join-Path $t "home"
           New-Item -ItemType Directory -Force "$env:WISP_HOME/config" | Out-Null
           '{"homepage":"about:blank","plugins":{"adblock":false}}' | Set-Content "$env:WISP_HOME/config/config.json"
-          # Chromium's record of its own requests, read only if something
-          # went out (it stays on the runner).
-          $netlog = Join-Path $t "netlog.json"
-          $p = Start-Process (Join-Path $t "Wisp/Wisp.exe") -ArgumentList "--log-net-log=$netlog" -PassThru
+          $p = Start-Process (Join-Path $t "Wisp/Wisp.exe") -PassThru
           Start-Sleep -Seconds 25
           $p.Refresh()
           if ($p.HasExited) { throw "Wisp stopped after starting (exit code $($p.ExitCode))" }
@@ -62,11 +59,4 @@ jobs:
           $net = @(Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.OwningProcess -and $_.RemoteAddress -notin @("0.0.0.0", "::", "127.0.0.1", "::1") })
           $net | Format-Table -AutoSize | Out-String | Write-Output
           Stop-Process -Id $ids -Force -ErrorAction SilentlyContinue
-          if ($net.Count -gt 0) {
-            Start-Sleep -Seconds 2
-            if (Test-Path $netlog) {
-              Write-Output "Addresses in Chromium's record:"
-              [regex]::Matches((Get-Content $netlog -Raw), '"(?:url|host|original_url)":"([^"]+)"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique | Write-Output
-            }
-            throw "Wisp connected to the network by itself"
-          }
+          if ($net.Count -gt 0) { throw "Wisp connected to the network by itself" }
