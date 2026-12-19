@@ -81,6 +81,9 @@ pub struct Config {
     pub save_history: bool,
     /// Reopen your tabs when Wisp starts (encrypted on disk).
     pub restore_tabs: bool,
+    /// Ask GitHub for a newer Wisp each time Wisp starts (☰ > Check for
+    /// updates… does it when you ask). Off: Wisp asks nothing by itself.
+    pub check_updates_at_start: bool,
 
     /// Plugin id -> enabled. Plugins not listed use their manifest default.
     pub plugins: BTreeMap<String, bool>,
@@ -136,6 +139,7 @@ impl Default for Config {
             dark_ui: false,
             save_history: false,
             restore_tabs: false,
+            check_updates_at_start: false,
             plugins: BTreeMap::new(),
             plugin_order: Vec::new(),
             toolbar_hidden: Vec::new(),

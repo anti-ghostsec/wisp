@@ -18,6 +18,7 @@ mod share;
 mod signing;
 mod perf;
 mod useragent;
+mod update;
 
 use browser::{BrowserWindow, Shared};
 use gtk::prelude::*;
@@ -179,6 +180,9 @@ fn open_window(shared: &Rc<Shared>, uris: Vec<String>, starting: bool) {
 /// What follows the first window of a run.
 fn after_first_window(shared: &Rc<Shared>, window: &Rc<BrowserWindow>) {
     window.warn_if_outdated();
+    if shared.config.borrow().check_updates_at_start {
+        window.check_updates_quietly();
+    }
     shared.ask_about_shadowed_plugins();
     shared.ask_about_new_plugins();
 }

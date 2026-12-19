@@ -28,6 +28,10 @@
 - **Pop-up guard**: a script pop-up to another site (the usual click-hijack or
   pop-under trick) is held behind a bar with **Open** / **Allow on this
   site** (until Wisp closes). Normal `target=_blank` links open as tabs.
+  A tab a page opens stays out of the tab strip until its page loads: if
+  the ad blocker stops it, it fails to load, or it's still blank after 15
+  seconds, it's dropped and nothing is shown. A link a script clicks
+  without a click of yours is dropped the same way.
 - **Disabled features**: WebGL, WebRTC, WebKit's own credential storage and
   script popups are off, and so is `<a ping>` (no request goes out when you
   click a link that has one). So are WebKit's fixes for particular sites,
@@ -286,6 +290,16 @@ Other GTK icons (dialogs, file chooser) need `librsvg2-common`.
 `~/.config/wisp/config.json` is created on first run. Edit it in ☰ →
 **Settings…**, which checks the text and points out mistakes (including
 misspelled setting names) before saving. Restart Wisp (Ctrl+Q) to apply.
+
+## Updates
+
+☰ > **Check for updates…** asks GitHub for the newest build's commit and
+its release notes, and says whether it's newer than this Wisp. Nothing else
+is sent. On FerroOS, **Update** installs it through `ferro-wisp-update`
+(which asks for the administrator password, and takes a build only if both
+release signatures check out), then **Restart Wisp** starts the new one.
+Elsewhere it opens the releases page. **Look for updates when Wisp starts**
+in the same window is off unless you turn it on (`check_updates_at_start`).
 
 ## Shortcuts
 

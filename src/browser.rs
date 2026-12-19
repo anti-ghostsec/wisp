@@ -12,6 +12,7 @@ use crate::tooltip::PageTip;
 use crate::vault;
 use crate::bigcopy;
 use crate::share;
+use crate::update;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
@@ -936,6 +937,11 @@ pub struct Tab {
     parked: Cell<bool>,
     /// The tab this one was opened from, as a pop-up or in the background.
     opened_from: Cell<Option<u64>>,
+    /// A tab a page opened (a pop-up, a target=_blank link) that hasn't
+    /// shown a page yet: kept out of the strip until it does, and dropped
+    /// unseen if it doesn't (blocked as an ad, failed, left blank). Ad
+    /// pop-ups the filter stops then leave nothing behind.
+    pending: Cell<bool>,
 }
 
 pub struct BrowserWindow {
@@ -1796,7 +1802,10 @@ impl BrowserWindow {
             None,
             &section(&[item("Wisp password…", "win.menu-password"), item("Clear cookies, site data and history", "win.clear-data")]),
         );
-        menu.append_section(None, &section(&[item("Sync account…", "win.menu-sync"), item("Settings…", "win.menu-settings")]));
+        menu.append_section(
+            None,
+            &section(&[item("Sync account…", "win.menu-sync"), item("Settings…", "win.menu-settings"), item("Check for updates…", "win.menu-updates")]),
+        );
         menu.append_section(None, &section(&[item("Quit Wisp", "win.quit")]));
 
         // Submenus open beside the menu (NESTED), each its own popover.
@@ -1903,11 +1912,12 @@ impl BrowserWindow {
         self.window.add_action(&ua);
 
         type Later = fn(&Rc<BrowserWindow>);
-        let later: [(&str, Later); 4] = [
+        let later: [(&str, Later); 5] = [
             ("menu-password", |win| win.ask_wisp_password()),
             ("menu-install-plugin", |win| win.install_plugin()),
             ("menu-sync", |win| gtk::gio::prelude::ActionGroupExt::activate_action(&win.window, "sync-account", None)),
             ("menu-settings", |win| win.show_settings_editor()),
+            ("menu-updates", |win| win.show_update_dialog(None)),
         ];
         for (name, run) in later {
             let action = gio::SimpleAction::new(name, None);
@@ -2159,7 +2169,35 @@ impl BrowserWindow {
 
     /// A tab for a page's own pop-up, which WebKit fills: it has a view.
     fn new_popup_tab(self: &Rc<Self>, related: &WebView) -> WebView {
-        self.open_tab(None, Some(related), true, None).expect("a pop-up's tab has a view")
+        let view = self.open_tab(None, Some(related), false, None).expect("a pop-up's tab has a view");
+        let Some(tab) = self.tabs.borrow().last().cloned() else { return view };
+        // Out of sight until its page commits (see `Tab::pending` and the
+        // load handlers); never anything to see after this long, it goes.
+        tab.pending.set(true);
+        tab.header.set_visible(false);
+        let (w, t) = (Rc::downgrade(self), Rc::downgrade(&tab));
+        glib::timeout_add_local_once(Duration::from_secs(POPUP_WAIT_SECS), move || {
+            if let (Some(win), Some(tab)) = (w.upgrade(), t.upgrade())
+                && tab.pending.get()
+            {
+                win.close_tab(&tab);
+            }
+        });
+        view
+    }
+
+    /// A tab a page opened has shown a page: into the strip, and to the
+    /// front if you're still on the tab that opened it.
+    fn reveal_pending(self: &Rc<Self>, tab: &Rc<Tab>) {
+        if !tab.pending.replace(false) {
+            return;
+        }
+        tab.header.set_visible(true);
+        let from_current = self.current_tab().is_some_and(|c| Some(c.id) == tab.opened_from.get());
+        if from_current && let Some(n) = self.notebook.page_num(&tab.page) {
+            self.notebook.set_current_page(Some(n));
+        }
+        self.shared.save_session_soon();
     }
 
     /// The window opened while the vault was asked for (see
@@ -2252,6 +2290,7 @@ impl BrowserWindow {
             http_offer: RefCell::new(None),
             parked: Cell::new(false),
             opened_from: Cell::new(None),
+            pending: Cell::new(false),
         });
 
         tab_header.set_widget_name(&format!("tab:{}", tab.id));
@@ -2347,6 +2386,7 @@ impl BrowserWindow {
     fn saved_tabs(&self) -> Vec<SavedTab> {
         (0..self.notebook.n_pages())
             .filter_map(|n| self.notebook.nth_page(Some(n)).and_then(|p| self.tab_for_page(&p)))
+            .filter(|t| !t.pending.get())
             .map(|t| (t.uri.borrow().clone(), t.title.borrow().clone()))
             .filter(|(uri, _)| !uri.is_empty() && uri != "wisp:start" && !uri.starts_with("wisp-plugin:"))
             .collect()
@@ -2466,6 +2506,9 @@ impl BrowserWindow {
                     }
                 }
                 LoadEvent::Committed => {
+                    if v.uri().is_some_and(|u| !u.is_empty() && u != "about:blank") {
+                        win.reveal_pending(&tab);
+                    }
                     if v.uri().is_some_and(|u| u.starts_with("https://")) {
                         *tab.upgraded_from.borrow_mut() = None;
                     }
@@ -2506,7 +2549,13 @@ impl BrowserWindow {
         let t = Rc::downgrade(tab);
         view.connect_load_failed(move |v, _, _, error| {
             let (Some(win), Some(tab)) = (w.upgrade(), t.upgrade()) else { return false };
-            if tab.opened_from.get().is_none() || v.back_forward_list().and_then(|l| l.back_item()).is_some() || !is_content_blocked(error) {
+            // Not yet shown (a pop-up): any failure but a cancelled load
+            // (a redirect replacing it) and it goes, never seen.
+            let unseen = tab.pending.get() && !is_cancellation(error);
+            let blocked_first = tab.opened_from.get().is_some()
+                && v.back_forward_list().and_then(|l| l.back_item()).is_none()
+                && is_content_blocked(error);
+            if !unseen && !blocked_first {
                 return false;
             }
             let (w, t) = (Rc::downgrade(&win), Rc::downgrade(&tab));
@@ -2652,14 +2701,21 @@ impl BrowserWindow {
             if target.starts_with(plugins::PAGE_SCHEME) && !may_open_plugin_page(Some(&opener), &target) {
                 return None;
             }
-            let is_link = action.navigation_type() == NavigationType::LinkClicked;
+            // A link a script clicks (no click of yours) is a pop-up too.
+            let clicked = action.is_user_gesture();
+            let is_link = clicked && action.navigation_type() == NavigationType::LinkClicked;
             let same_site = !target.is_empty() && site_of(&target) == opener_site;
             let allowed = win.shared.popup_allowed.borrow().contains(&opener_site);
             if is_link || same_site || allowed {
                 let new_view = win.new_popup_tab(v);
                 return Some(new_view.upcast());
             }
-            win.show_blocked_popup(&target, &opener_site);
+            // One a page opened by itself, with no click: dropped, as if it
+            // had never happened. One that followed a click (a sign-in
+            // window, say) can still be opened from the bar.
+            if clicked {
+                win.show_blocked_popup(&target, &opener_site);
+            }
             None
         });
 
@@ -3708,6 +3764,146 @@ impl BrowserWindow {
 
     /// Opening Wisp while it runs only adds a window to the running process,
     /// so after a rebuild the old version keeps going. Say so.
+    /// At the start, if asked to: a newer Wisp is shown, nothing else is.
+    pub fn check_updates_quietly(self: &Rc<Self>) {
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            if let Ok(update::Found::Newer { commit }) = update::check().await
+                && let Some(win) = w.upgrade()
+            {
+                win.show_update_dialog(Some(commit));
+            }
+        });
+    }
+
+    /// ☰ > Check for updates…: is there a newer Wisp, what's new in it, and
+    /// (FerroOS) installing it. `newer`: one already found.
+    fn show_update_dialog(self: &Rc<Self>, newer: Option<String>) {
+        let dialog = gtk::Window::builder()
+            .transient_for(&self.window)
+            .modal(true)
+            .title("Wisp updates")
+            .default_width(480)
+            .resizable(false)
+            .build();
+        let this = update::own_commit().map(|c| update::short(&c).to_string()).unwrap_or_else(|| "unknown".into());
+        let status = gtk::Label::builder().xalign(0.0).wrap(true).label("Looking for a newer Wisp…").build();
+        let version = gtk::Label::builder().xalign(0.0).css_classes(["dim-label"]).label(format!("This Wisp: build {this}")).build();
+        let notes = gtk::Label::builder().xalign(0.0).yalign(0.0).wrap(true).selectable(true).build();
+        let notes_box = gtk::ScrolledWindow::builder().child(&notes).min_content_height(180).visible(false).build();
+        let auto = gtk::CheckButton::with_label("Look for updates when Wisp starts");
+        auto.set_active(self.shared.config.borrow().check_updates_at_start);
+        let s = Rc::downgrade(&self.shared);
+        auto.connect_toggled(move |b| {
+            if let Some(shared) = s.upgrade() {
+                shared.config.borrow_mut().check_updates_at_start = b.is_active();
+                shared.config.borrow().save();
+            }
+        });
+        let action = gtk::Button::builder().css_classes(["suggested-action"]).visible(false).build();
+        let close = gtk::Button::with_label("Close");
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        buttons.set_halign(gtk::Align::End);
+        buttons.append(&close);
+        buttons.append(&action);
+        let vbox = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        vbox.set_margin_top(8);
+        vbox.set_margin_bottom(8);
+        vbox.set_margin_start(12);
+        vbox.set_margin_end(12);
+        for w in [status.upcast_ref::<gtk::Widget>(), version.upcast_ref(), notes_box.upcast_ref(), auto.upcast_ref(), buttons.upcast_ref()] {
+            vbox.append(w);
+        }
+        dialog.set_child(Some(&vbox));
+        let d = dialog.downgrade();
+        close.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+
+        // What the button does: install, restart, or open the releases page.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Next {
+            Install,
+            Restart,
+            Releases,
+        }
+        let next = Rc::new(Cell::new(Next::Install));
+        let found = {
+            let (status, action, next, notes, notes_box) = (status.clone(), action.clone(), next.clone(), notes.clone(), notes_box.clone());
+            move |commit: String| {
+                let short = update::short(&commit).to_string();
+                if update::can_install() {
+                    status.set_text(&format!("A newer Wisp is out (build {short})."));
+                    action.set_label("Update");
+                    next.set(Next::Install);
+                } else {
+                    status.set_text(&format!("A newer Wisp is out (build {short}). It can't be installed from here: get it from Wisp's releases page."));
+                    action.set_label("Open releases page");
+                    next.set(Next::Releases);
+                }
+                action.set_visible(true);
+                let (notes, notes_box) = (notes.clone(), notes_box.clone());
+                glib::spawn_future_local(async move {
+                    if let Some(text) = update::notes().await {
+                        notes.set_text(&format!("What's new:\n\n{text}"));
+                        notes_box.set_visible(true);
+                    }
+                });
+            }
+        };
+        match newer {
+            Some(commit) => found(commit),
+            None => {
+                let status = status.clone();
+                glib::spawn_future_local(async move {
+                    match update::check().await {
+                        Ok(update::Found::Newer { commit }) => found(commit),
+                        Ok(update::Found::Newest(c)) => status.set_text(&format!("This is the newest Wisp (build {}).", update::short(&c))),
+                        Err(e) => status.set_text(&format!("Couldn't look for updates: {e}.")),
+                    }
+                });
+            }
+        }
+
+        let w = Rc::downgrade(self);
+        let d = dialog.downgrade();
+        action.connect_clicked(move |b| {
+            let Some(win) = w.upgrade() else { return };
+            match next.get() {
+                Next::Releases => {
+                    win.new_tab(Some(update::RELEASES_PAGE), None, true);
+                    if let Some(d) = d.upgrade() {
+                        d.close();
+                    }
+                }
+                Next::Restart => {
+                    win.shared.save_session_now();
+                    update::restart_after_quit();
+                    win.shared.app.quit();
+                }
+                Next::Install => {
+                    b.set_sensitive(false);
+                    status.set_text("Installing… (it asks for the administrator password)");
+                    let (b, status, next) = (b.clone(), status.clone(), next.clone());
+                    glib::spawn_future_local(async move {
+                        match update::install().await {
+                            Ok(_) => {
+                                status.set_text("The newer Wisp is installed. Restart Wisp to use it: your tabs come back if Reopen tabs on start is on.");
+                                b.set_label("Restart Wisp");
+                                next.set(Next::Restart);
+                            }
+                            Err(e) => status.set_text(&format!("Not installed: {e}.")),
+                        }
+                        b.set_sensitive(true);
+                    });
+                }
+            }
+        });
+        dialog.present();
+    }
+
     pub fn warn_if_outdated(&self) {
         let replaced = std::env::current_exe().is_ok_and(|p| p.to_string_lossy().ends_with(" (deleted)"));
         if replaced {
@@ -4265,6 +4461,9 @@ fn next_tab_id() -> u64 {
 
 /// The content filter stopped the load (WebKit's "The URL was blocked by
 /// a content blocker"), which WebKit reports with no error code of its own.
+/// How long a tab a page opened has to show a page before it's dropped.
+const POPUP_WAIT_SECS: u64 = 15;
+
 fn is_content_blocked(error: &glib::Error) -> bool {
     error.message().contains("content blocker")
 }
