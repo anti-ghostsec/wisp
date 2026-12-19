@@ -43,6 +43,7 @@ import org.mozilla.geckoview.GeckoSession.PermissionDelegate
 import org.mozilla.geckoview.GeckoSession.ProgressDelegate
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.StorageController
+import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import uniffi.wisp_ffi.SavedTab
 import java.io.File
@@ -57,8 +58,8 @@ private const val RELOCK_AFTER_MS = 5 * 60_000L
 private const val OLD_AFTER_DAYS = 60
 /** A new tab to type an address or search into (a search with nothing typed yet). */
 private const val TYPE = "wisp:type"
-/** Sites allowed pop-ups, until Wisp closes. */
-private val popupsAllowed = mutableSetOf<String>()
+/** How long a tab a page opened has to show a page before it's dropped. */
+private const val POPUP_WAIT_MS = 15_000L
 
 class MainActivity : Activity(), Plugins.Ui {
     private lateinit var gecko: GeckoView
@@ -430,6 +431,26 @@ class MainActivity : Activity(), Plugins.Ui {
         updateTabCount()
     }
 
+    /** A tab a page opened has shown a page: into the list, and to the
+     * front if you're still on the tab that opened it. */
+    private fun reveal(tab: Tab) {
+        if (!tab.pending) return
+        tab.pending = false
+        val from = tab.openedFrom
+        tab.openedFrom = null
+        val at = from?.let { Tabs.list.indexOf(it) }?.takeIf { it >= 0 }?.plus(1) ?: Tabs.list.size
+        Tabs.list.add(at, tab)
+        if (from == null || from == Tabs.current) show(tab) else updateTabCount()
+    }
+
+    /** A tab a page opened that never showed a page goes, as if never opened. */
+    private fun dropPending(tab: Tab) {
+        if (!tab.pending) return
+        tab.pending = false
+        tab.openedFrom = null
+        runCatching { tab.close() }
+    }
+
     private fun closeTab(tab: Tab) {
         val i = Tabs.list.indexOf(tab)
         Tabs.list.remove(tab)
@@ -512,6 +533,7 @@ class MainActivity : Activity(), Plugins.Ui {
         session.navigationDelegate = object : NavigationDelegate {
             override fun onLocationChange(session: GeckoSession, url: String?, perms: MutableList<PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
                 tab.url = url ?: return
+                if (tab.pending && !tab.failed && isWebPage(url)) reveal(tab)
                 if (tab == Tabs.current && !address.hasFocus()) address.setText(if (url == "about:blank") "" else Plugins.displayUrl(url))
                 if (isWebPage(url)) work.execute { runCatching { Engine.core.recordVisit(url, tab.title) } }
             }
@@ -543,13 +565,24 @@ class MainActivity : Activity(), Plugins.Ui {
                 GeckoResult.fromValue(if (Engine.core.isAppLink(request.uri)) AllowOrDeny.DENY else AllowOrDeny.ALLOW)
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession> {
-                // Links with target=_blank, and pop-ups Gecko let through
-                // (a click opened them, or you allowed them), open as tabs.
+                // Links with target=_blank, and pop-ups Gecko let through (a
+                // click opened them), load out of sight: the tab appears once
+                // its page does (`reveal`), and goes unseen if it never does.
                 val opened = Tab(uri)
-                Tabs.list.add(Tabs.list.indexOf(tab) + 1, opened)
+                opened.pending = true
+                opened.openedFrom = tab
                 val s = opened.forPopup()
-                main.post { show(opened) }
+                main.postDelayed({ dropPending(opened) }, POPUP_WAIT_MS)
                 return GeckoResult.fromValue(s)
+            }
+
+            override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
+                // Blocked as an ad, or failed, before it was ever shown.
+                if (tab.pending) {
+                    tab.failed = true
+                    main.post { dropPending(tab) }
+                }
+                return null
             }
         }
         session.progressDelegate = object : ProgressDelegate {
@@ -652,23 +685,6 @@ class MainActivity : Activity(), Plugins.Ui {
             dismissed = { reply(false) },
         )
         return answer
-    }
-
-    /**
-     * A page's pop-up held by Gecko's blocker: shown in the bar, as on
-     * desktop. Sites allowed pop-ups are kept in memory only, until Wisp
-     * closes, as on desktop: a list on disk would say which sites you use.
-     */
-    fun popupBlocked(tab: Tab, target: String?, answer: (Boolean) -> Unit) {
-        val site = Engine.core.siteOf(tab.url)
-        if (site.isNotEmpty() && site in popupsAllowed) return answer(true)
-        val dest = target?.let { Uri.parse(it).host } ?: "a blank page"
-        showNotice("Pop-up to $dest blocked",
-            "Open" to { answer(true) },
-            "Allow on this site" to {
-                if (site.isNotEmpty()) popupsAllowed += site
-                answer(true)
-            })
     }
 
     private fun askAppLink(uri: String, page: String) {

@@ -19,6 +19,16 @@ class Tab(var url: String, var title: String = "") {
     var canGoForward = false
     var secure = false
     var lastShown = System.currentTimeMillis()
+    /**
+     * A tab a page opened (a target=_blank link, a pop-up after a click)
+     * that hasn't shown a page yet: kept out of the tab list until it does,
+     * and dropped unseen if it doesn't (blocked as an ad, failed, still
+     * blank), so ad tabs that would only show a black page never appear.
+     */
+    var pending = false
+    var failed = false
+    /** The tab it was opened from, while it's pending. */
+    var openedFrom: Tab? = null
 
     val loaded get() = _session != null
     val session: GeckoSession get() = _session ?: open()

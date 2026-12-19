@@ -85,8 +85,10 @@ security fixes reach Wisp, so move to each one.
 - **Fingerprinting**: Gecko's fingerprinting protection, and the
   `fingerprint-shield` plugin.
 - **Permissions**: location, camera, microphone, notifications: denied.
-- **Pop-ups**: held by Gecko's blocker, shown in the bar with **Open** /
-  **Allow on this site** (kept in memory until Wisp closes, never on disk).
+- **Pop-ups**: one no click of yours opened is dropped, with nothing shown.
+  A tab a page opens (a `target=_blank` link, a pop-up after a click) stays
+  out of the tab list until its page loads; if the ad blocker stops it, it
+  fails, or it's still blank after 15 seconds, it's dropped unseen.
 - **App links** (`mailto:`, `magnet:`, ...) open in another app after asking.
 - **Route** (☰ → *Route*):
   - *Direct*: straight out, through your VPN if one is on.

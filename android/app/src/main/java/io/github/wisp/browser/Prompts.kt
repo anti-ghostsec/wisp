@@ -83,13 +83,10 @@ class Prompts(private val activity: MainActivity, private val tab: Tab) : Prompt
         return result
     }
 
-    override fun onPopupPrompt(session: GeckoSession, prompt: PromptDelegate.PopupPrompt): GeckoResult<PromptResponse> {
-        val result = GeckoResult<PromptResponse>()
-        activity.popupBlocked(tab, prompt.targetUri) { open ->
-            result.complete(prompt.confirm(if (open) AllowOrDeny.ALLOW else AllowOrDeny.DENY))
-        }
-        return result
-    }
+    /** A pop-up Gecko held back (no click of yours opened it): dropped,
+     * nothing shown, as on desktop, where WebKit drops them. */
+    override fun onPopupPrompt(session: GeckoSession, prompt: PromptDelegate.PopupPrompt): GeckoResult<PromptResponse> =
+        GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY))
 
     override fun onBeforeUnloadPrompt(session: GeckoSession, prompt: PromptDelegate.BeforeUnloadPrompt): GeckoResult<PromptResponse> {
         val result = GeckoResult<PromptResponse>()
