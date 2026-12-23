@@ -13,6 +13,8 @@ use std::collections::HashSet;
 use std::os::raw::c_int;
 use std::rc::Rc;
 use std::sync::Mutex;
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
 // Commands: the ☰ menu's, the buttons', the keyboard's.
 pub const NEW_TAB: i32 = 1;
@@ -35,6 +37,12 @@ const SUB_PRIVACY: i32 = 17;
 const OPT_FIRST: i32 = 20;
 const SYNC: i32 = 18;
 const SUB_PLUGINS: i32 = 19;
+/// The bar offering to save a login.
+const OFFER_SAVE: i32 = 60;
+const OFFER_LATER: i32 = 61;
+const OFFER_NEVER: i32 = 62;
+/// Its text, which does nothing.
+const NOTHING: i32 = 0;
 /// The ☰ menu's and toolbar's plugin entries (see `PLUGIN_COMMANDS`).
 const PLUGIN_FIRST: i32 = 1000;
 /// Chromium's first id for an embedder's own context menu items.
@@ -74,6 +82,9 @@ struct Ui {
     strip: Panel,
     plus: LabelButton,
     plugin_bar: Panel,
+    offer: Panel,
+    offer_text: LabelButton,
+    offer_save: LabelButton,
     content: Panel,
     tabs: Vec<Tab>,
     current: i32,
@@ -88,6 +99,11 @@ thread_local! {
     static SAVED: Cell<bool> = const { Cell::new(false) };
     /// What the plugin entries of the ☰ menu and toolbar do.
     static PLUGIN_COMMANDS: RefCell<Vec<PluginCommand>> = const { RefCell::new(Vec::new()) };
+    /// The login the bar offers to save, and since when it's shown.
+    static OFFER: RefCell<Option<(crate::logins::Offer, Instant)>> = const { RefCell::new(None) };
+    /// The menu of logins that's open.
+    static LOGIN_MENU: RefCell<Option<LoginMenuOpen>> = const { RefCell::new(None) };
+    static LOGIN_MENUS: Cell<i32> = const { Cell::new(0) };
     /// The plugins' items in the context menu last shown.
     static CONTEXT_ITEMS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
 }
@@ -284,9 +300,25 @@ fn build(window: Window) {
     let Some(plus) = button("+", "New tab (Ctrl+T)", NEW_TAB, -1) else { return };
     add(&strip, View::from(&plus));
     content.set_to_fill_layout();
+    let Some(offer) = panel_create(None) else { return };
+    offer.set_to_box_layout(Some(&box_settings(true, 6, 4)));
+    let (Some(offer_text), Some(offer_save), Some(offer_later), Some(offer_never)) = (
+        button("", "", NOTHING, -1),
+        button("Save", "", OFFER_SAVE, -1),
+        button("Not now", "", OFFER_LATER, -1),
+        button("Never for this site", "", OFFER_NEVER, -1),
+    ) else {
+        return;
+    };
+    View::from(&offer_text).set_focusable(0);
+    for v in [&offer_text, &offer_save, &offer_later, &offer_never] {
+        add(&offer, View::from(v));
+    }
+    View::from(&offer).set_visible(0);
 
     add(&window_panel(&window), View::from(&toolbar));
     add(&window_panel(&window), View::from(&strip));
+    add(&window_panel(&window), View::from(&offer));
     add(&window_panel(&window), View::from(&content));
     layout.set_flex_for_view(Some(&mut View::from(&content)), 1);
 
@@ -301,6 +333,9 @@ fn build(window: Window) {
             strip,
             plus,
             plugin_bar,
+            offer,
+            offer_text,
+            offer_save,
             content,
             tabs: Vec::new(),
             current: -1,
@@ -421,7 +456,7 @@ fn start_tabs() {
             let _ = core().vault_create(None);
             open_tab(&home(), true);
         }
-        Some(s) if s.downgraded || (s.has_password && !s.unlocked) => open_tab("wisp://unlock", true),
+        Some(s) if s.damaged || s.downgraded || (s.has_password && !s.unlocked) => open_tab("wisp://unlock", true),
         _ => restore_tabs(),
     }
 }
@@ -455,7 +490,8 @@ pub fn settings_changed() {
 
 fn home() -> String {
     let h = config_str("homepage");
-    if h.is_empty() { "about:blank".into() } else { h }
+    // (Desktop Wisp's start page, the default, isn't here yet.)
+    if h.is_empty() || h == "wisp:start" { "about:blank".into() } else { h }
 }
 
 fn save_tabs() {
@@ -511,11 +547,12 @@ fn open_tab(url: &str, select: bool) {
     add(&strip, View::from(&close));
     strip.reorder_child_view(Some(&mut View::from(&plus)), -1);
     View::from(&view).set_visible(0);
-    add(&content, View::from(&view));
+    // Listed before it's in the window: that's when Chromium makes its
+    // browser, which is noted on the tab (`on_browser_created`).
     with(|ui| {
         ui.tabs.push(Tab {
             id,
-            view,
+            view: view.clone(),
             button: b,
             close,
             browser: None,
@@ -526,6 +563,7 @@ fn open_tab(url: &str, select: bool) {
             can_forward: false,
         })
     });
+    add(&content, View::from(&view));
     strip.layout();
     if select {
         select_tab(id);
@@ -685,6 +723,7 @@ pub fn command(cmd: i32, tab: i32) {
             }
         }
         SYNC => open_tab("wisp://sync", true),
+        OFFER_SAVE | OFFER_LATER | OFFER_NEVER => offer_answered(cmd),
         c if c >= PLUGIN_FIRST => {
             let what = PLUGIN_COMMANDS.with(|l| l.borrow().get((c - PLUGIN_FIRST) as usize).cloned());
             match what {
@@ -723,6 +762,8 @@ pub fn clear_data() {
         ctx.clear_http_cache(None);
     }
     let _ = core().clear_history();
+    crate::logins::forget();
+    hide_offer();
     let browsers: Vec<(Browser, String)> =
         with(|ui| ui.tabs.iter().filter_map(|t| t.browser.clone().map(|b| (b, t.url.clone()))).collect()).unwrap_or_default();
     for (b, url) in browsers {
@@ -785,6 +826,133 @@ pub fn allow_insecure(url: &str) {
 
 fn insecure_allowed(host: &str) -> bool {
     INSECURE_OK.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.contains(host)).unwrap_or(false)
+}
+
+// ---- saved logins (see `logins`) ----
+
+/// How long the menu or the bar must have been there before a click in it
+/// counts: a page can't have it appear under a click meant for something
+/// else.
+const SEEN_AFTER: Duration = Duration::from_millis(500);
+const LOGIN_FIRST: i32 = 100;
+const LOGIN_GENERATE: i32 = 2;
+const LOGIN_MANAGE: i32 = 3;
+
+struct LoginMenuOpen {
+    number: i32,
+    tx: Sender<crate::logins::Choice>,
+    shown: Instant,
+    browser: Browser,
+    /// Kept while it's shown.
+    _model: MenuModel,
+}
+
+/// The logins saved for the page in the tab with `browser`, next to its
+/// field at `at` (in the page's own pixels). What's picked goes to `tx`,
+/// which is dropped if nothing is.
+pub fn login_menu(browser: i32, at: (f64, f64), title: &str, names: &[String], password: bool, tx: Sender<crate::logins::Choice>) {
+    // Only for the page you're looking at.
+    let found = with(|ui| {
+        let t = ui.tabs.iter().find(|t| t.id == ui.current)?;
+        let b = t.browser.clone().filter(|b| b.identifier() == browser)?;
+        Some((ui.window.clone(), View::from(&t.view).bounds_in_screen(), b))
+    })
+    .flatten();
+    let Some((window, area, browser)) = found else { return };
+    if window.is_active() != 1 {
+        return;
+    }
+    let number = LOGIN_MENUS.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    });
+    let mut delegate = LoginChoice::new(number);
+    let Some(mut model) = menu_model_create(Some(&mut delegate)) else { return };
+    model.add_item(1, Some(&cs(&title.replace('&', "&&"))));
+    model.set_enabled(1, 0);
+    for (i, name) in names.iter().enumerate() {
+        model.add_item(LOGIN_FIRST + i as i32, Some(&cs(&name.replace('&', "&&"))));
+    }
+    model.add_separator();
+    if password {
+        model.add_item(LOGIN_GENERATE, Some(&cs("Generate strong password")));
+    }
+    model.add_item(LOGIN_MANAGE, Some(&cs("Manage passwords")));
+    // Within the page, whatever it says.
+    let zoom = browser.host().map(|h| 1.2f64.powf(h.zoom_level())).unwrap_or(1.0);
+    let within = |v: f64, size: i32| ((v * zoom) as i32).clamp(0, (size - 20).max(0));
+    let point = Point { x: area.x + within(at.0, area.width), y: area.y + within(at.1, area.height) };
+    LOGIN_MENU.with(|m| *m.borrow_mut() = Some(LoginMenuOpen { number, tx, shown: Instant::now(), browser, _model: model.clone() }));
+    window.show_menu(Some(&mut model), Some(&point), MenuAnchorPosition::TOPLEFT);
+}
+
+/// Menu `number` was answered, or (no command) closed.
+fn login_chosen(number: i32, command: Option<i32>) {
+    let Some(open) = LOGIN_MENU.with(|m| m.borrow_mut().take_if(|m| m.number == number)) else { return };
+    if let Some(h) = open.browser.host() {
+        h.set_focus(1);
+    }
+    let choice = match command {
+        Some(LOGIN_GENERATE) => crate::logins::Choice::Generate,
+        Some(LOGIN_MANAGE) => crate::logins::Choice::Manage,
+        Some(c) if c >= LOGIN_FIRST => crate::logins::Choice::Login((c - LOGIN_FIRST) as usize),
+        _ => return,
+    };
+    if open.shown.elapsed() >= SEEN_AFTER {
+        let _ = open.tx.send(choice);
+    }
+}
+
+wrap_menu_model_delegate! {
+    struct LoginChoice {
+        number: i32,
+    }
+
+    impl MenuModelDelegate {
+        fn execute_command(&self, _menu_model: Option<&mut MenuModel>, command_id: c_int, _event_flags: EventFlags) {
+            let number = self.number;
+            later(move || login_chosen(number, Some(command_id)));
+        }
+
+        fn menu_closed(&self, _menu_model: Option<&mut MenuModel>) {
+            // (What was picked may be told only after this.)
+            let number = self.number;
+            crate::to_ui_after(200, move || login_chosen(number, None));
+        }
+    }
+}
+
+/// The bar under the tabs: save this login?
+pub fn offer_login(text: &str, offer: crate::logins::Offer) {
+    let Some((bar, label, save, window)) = with(|ui| (ui.offer.clone(), ui.offer_text.clone(), ui.offer_save.clone(), ui.window.clone())) else { return };
+    label.set_text(Some(&cs(text)));
+    save.set_text(Some(&cs(if text.starts_with("Update") { "Update" } else { "Save" })));
+    OFFER.with(|o| *o.borrow_mut() = Some((offer, Instant::now())));
+    View::from(&bar).set_visible(1);
+    window.layout();
+}
+
+fn offer_answered(cmd: i32) {
+    let Some((offer, _)) = OFFER.with(|o| o.borrow_mut().take_if(|(_, shown)| shown.elapsed() >= SEEN_AFTER)) else { return };
+    hide_offer();
+    let answer = match cmd {
+        OFFER_SAVE => crate::logins::Answer::Save,
+        OFFER_NEVER => crate::logins::Answer::Never,
+        _ => crate::logins::Answer::Later,
+    };
+    std::thread::spawn(move || {
+        if let Err(e) = crate::logins::answer(offer, answer) {
+            crate::to_ui(move || notify(&format!("Couldn't save the login: {e}")));
+        }
+    });
+}
+
+fn hide_offer() {
+    OFFER.with(|o| o.borrow_mut().take());
+    if let Some((bar, window)) = with(|ui| (ui.offer.clone(), ui.window.clone())) {
+        View::from(&bar).set_visible(0);
+        window.layout();
+    }
 }
 
 // ---- the keyboard ----
@@ -1014,7 +1182,7 @@ wrap_client! {
             Some(PageMenu::new())
         }
 
-        fn on_process_message_received(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, source_process: ProcessId, message: Option<&mut ProcessMessage>) -> c_int {
+        fn on_process_message_received(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, source_process: ProcessId, message: Option<&mut ProcessMessage>) -> c_int {
             if source_process != ProcessId::RENDERER {
                 return 0;
             }
@@ -1027,11 +1195,18 @@ wrap_client! {
             let (plugin, op, args, id) = (text(0), text(1), text(2), list.int(3));
             // Where the call came from, as Chromium knows it.
             let page = s(&frame.url());
+            let main_frame = frame.is_main() == 1;
+            let tab = browser.map(|b| b.identifier()).unwrap_or(-1);
             let frame = SendFrame(frame.clone());
             std::thread::spawn(move || {
-                let result = crate::plugins::call(&plugin, &op, &args, &page);
+                let result = crate::plugins::call(&plugin, &op, &args, &page, main_frame, tab);
                 crate::to_ui(move || {
                     let frame = frame;
+                    // Another site's page by now (a menu may have been open
+                    // a while): not for it.
+                    if frame.0.is_valid() != 1 || origin_of(&s(&frame.0.url())) != origin_of(&page) {
+                        return;
+                    }
                     let Some(mut m) = process_message_create(Some(&cs("wisp_reply"))) else { return };
                     if let Some(l) = m.argument_list() {
                         l.set_string(0, Some(&cs(&plugin)));

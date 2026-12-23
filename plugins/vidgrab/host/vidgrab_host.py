@@ -244,6 +244,34 @@ def ytdlp_proxy_args(route):
     return ["--proxy", "" if route == "direct" else route]
 
 
+# What ffmpeg may open besides the files yt-dlp already fetched, and with a
+# route it can follow, the web.
+FFMPEG_LOCAL = "file,pipe,fd,crypto,data"
+FFMPEG_WEB = FFMPEG_LOCAL + ",http,https,httpproxy,tcp,tls"
+LIVE_NEEDS_FFMPEG = ("This stream (a live one, most likely) can only be fetched by ffmpeg, which can't go through Wisp's "
+                     "SOCKS proxy or Tor: it would go straight from your own address, so it wasn't fetched.")
+
+
+def ffmpeg_route_args(route):
+    """yt-dlp hands live streams, and a few others, to ffmpeg, which knows
+    http:// proxies only: with any other (SOCKS, so Tor) it says nothing and
+    connects straight from this computer. So then it may open no address at
+    all; and through an http:// proxy only web ones, as nothing else goes
+    through it."""
+    if route is None:
+        # Another browser's add-on: whatever the environment says.
+        env = urllib.request.getproxies()
+        route = env.get("https") or env.get("http") or env.get("all") or "direct"
+    if route == "direct":
+        return []
+    allowed = FFMPEG_WEB if route.startswith("http://") else FFMPEG_LOCAL
+    return ["--downloader-args", f"ffmpeg_i:-protocol_whitelist {allowed}"]
+
+
+# What no proxy carries: yt-dlp hands these to programs that follow none.
+NO_PROXY_FORMATS = "[protocol!^=rtmp][protocol!^=rtsp][protocol!^=mms][protocol!=websocket_frag]"
+
+
 def recv_exact(sock, n):
     data = b""
     while len(data) < n:
@@ -699,6 +727,14 @@ def build_download_cmd(ytdlp, msg):
         cmd += ["--user-agent", msg["userAgent"]]
     cmd += extra_args(opts.get("extraArgs") or "")
     cmd += ytdlp_proxy_args(route_of(msg))
+    guard = ffmpeg_route_args(route_of(msg))
+    if guard:
+        # The last -f counts, the person's own arguments' too.
+        for i in reversed(range(len(cmd) - 1)):
+            if cmd[i] in ("-f", "--format"):
+                cmd[i + 1] = f"({cmd[i + 1]}){NO_PROXY_FORMATS}"
+                break
+    cmd += guard
     cmd += ["--", msg["url"]]
     return cmd, out_dir
 
@@ -994,6 +1030,7 @@ def run_ytdlp(job_id, cmd, route=None):
     with jobs_lock:
         jobs[job_id] = proc
     last_err = ""
+    kept_in = f"ffmpeg_i:-protocol_whitelist {FFMPEG_LOCAL}" in cmd  # (see ffmpeg_route_args)
     files = []
     for line in proc.stdout:
         line = line.rstrip("\n")
@@ -1020,7 +1057,8 @@ def run_ytdlp(job_id, cmd, route=None):
             with jobs_lock:
                 already_saved.add(job_id)
         elif line.startswith("ERROR:"):
-            last_err = line
+            # (ffmpeg itself is told to be quiet, so its reason isn't seen.)
+            last_err = LIVE_NEEDS_FFMPEG if kept_in and "ffmpeg exited with code" in line else line
         elif line.startswith("WARNING:"):
             send({"type": "job", "id": job_id, "state": "running", "warning": line})
     code = proc.wait()

@@ -48,6 +48,12 @@ fn attach(window: &gtk::Window, parent: Option<&gtk::Window>) {
     });
 }
 
+/// A new vault: the first, or in place of a damaged one.
+async fn set_up(password: Option<String>) -> Result<(), String> {
+    let vault = get();
+    if vault.damaged() { vault.start_over(password).await } else { vault.create(password).await }
+}
+
 /// The vault's window. `done(true)` once the vault is open (set up, unlocked
 /// or changed), `done(false)` if put off; called once.
 pub fn ask(app: &gtk::Application, parent: Option<&gtk::Window>, kind: Ask, done: impl FnOnce(bool) + 'static) {
@@ -55,6 +61,10 @@ pub fn ask(app: &gtk::Application, parent: Option<&gtk::Window>, kind: Ask, done
     let vault = get();
     if vault.downgraded() {
         return warn_downgraded(app, parent, done);
+    }
+    // (Setup is what "Start over" there leads to.)
+    if vault.damaged() && kind != Ask::Setup {
+        return warn_damaged(app, parent, done);
     }
     let window = gtk::Window::builder().application(app).title("Wisp password").default_width(440).resizable(false).build();
     attach(&window, parent);
@@ -171,7 +181,7 @@ pub fn ask(app: &gtk::Application, parent: Option<&gtk::Window>, kind: Ask, done
             busy(true);
             glib::spawn_future_local(async move {
                 let vault = get();
-                let result = if kind == Ask::Setup { vault.create(None).await } else { vault.set_password(None).await };
+                let result = if kind == Ask::Setup { set_up(None).await } else { vault.set_password(None).await };
                 match result {
                     Ok(()) => finish(true),
                     Err(e) => {
@@ -198,7 +208,7 @@ pub fn ask(app: &gtk::Application, parent: Option<&gtk::Window>, kind: Ask, done
         glib::spawn_future_local(async move {
             let vault = get();
             let result = match kind {
-                Ask::Setup => vault.create(Some(pw)).await,
+                Ask::Setup => set_up(Some(pw)).await,
                 Ask::Unlock => vault.unlock(&pw).await,
                 Ask::Change => vault.set_password(Some(pw)).await,
             };
@@ -220,6 +230,38 @@ pub fn ask(app: &gtk::Application, parent: Option<&gtk::Window>, kind: Ask, done
 /// its file now has none, though it wasn't removed in Wisp. Nothing is
 /// opened unless the user says to go on without one.
 fn warn_downgraded(app: &gtk::Application, parent: Option<&gtk::Window>, done: impl FnOnce(bool) + 'static) {
+    let text = "What Wisp keeps was locked with a password. The file that holds its key (vault.json) now says there is \
+                none, and the password wasn't removed in Wisp: something else replaced that file.\n\n\
+                If that wasn't you, keep it locked: anything saved from here on could be read by whoever replaced \
+                the file. Quit Wisp and put vault.json back from a backup to get your saved passwords, bookmarks, \
+                history and tabs back.";
+    warn(app, parent, "Wisp's password is gone", text, "Use it without a password", move |go_on| {
+        if go_on {
+            get().accept_downgrade();
+        }
+        done(go_on);
+    });
+}
+
+/// Shown in place of the password window when the vault's file can't be
+/// read. A new vault is set up only if the user says so, and what's there
+/// is kept.
+fn warn_damaged(app: &gtk::Application, parent: Option<&gtk::Window>, done: impl FnOnce(bool) + 'static) {
+    let text = "The file that holds the key to what Wisp keeps (vault.json) is damaged. Your saved passwords, bookmarks, \
+                history and tabs are still here, but can't be read without it. Nothing has been changed.\n\n\
+                If you have a backup, keep it locked, quit Wisp, put vault.json back in ~/.config/wisp and start Wisp \
+                again.\n\n\
+                Starting over sets up a new, empty vault. What's there now is kept under other names (.old-1), for if \
+                the file turns up later.";
+    let (again, on) = (app.clone(), parent.cloned());
+    warn(app, parent, "Wisp's vault is damaged", text, "Start over", move |start_over| {
+        if start_over { ask(&again, on.as_ref(), Ask::Setup, done) } else { done(false) }
+    });
+}
+
+/// A warning about the vault: `done(true)` if the user goes on all the same
+/// (`accept`), `done(false)` if it's to stay locked.
+fn warn(app: &gtk::Application, parent: Option<&gtk::Window>, title: &str, text: &str, accept: &str, done: impl FnOnce(bool) + 'static) {
     let window = gtk::Window::builder().application(app).title("Wisp password").default_width(460).resizable(false).build();
     attach(&window, parent);
     let done: Rc<RefCell<Option<Done>>> = Rc::new(RefCell::new(Some(Box::new(done))));
@@ -249,16 +291,11 @@ fn warn_downgraded(app: &gtk::Application, parent: Option<&gtk::Window>, done: i
     vbox.set_margin_bottom(18);
     vbox.set_margin_start(18);
     vbox.set_margin_end(18);
-    vbox.append(&gtk::Label::builder().label("<b>Wisp's password is gone</b>").use_markup(true).xalign(0.0).build());
-    let text = "What Wisp keeps was locked with a password. The file that holds its key (vault.json) now says there is \
-                none, and the password wasn't removed in Wisp: something else replaced that file.\n\n\
-                If that wasn't you, keep it locked: anything saved from here on could be read by whoever replaced \
-                the file. Quit Wisp and put vault.json back from a backup to get your saved passwords, bookmarks, \
-                history and tabs back.";
+    vbox.append(&gtk::Label::builder().label(format!("<b>{title}</b>")).use_markup(true).xalign(0.0).build());
     vbox.append(&gtk::Label::builder().label(text).wrap(true).xalign(0.0).max_width_chars(54).build());
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     buttons.set_halign(gtk::Align::End);
-    let accept = gtk::Button::with_label("Use it without a password");
+    let accept = gtk::Button::with_label(accept);
     accept.add_css_class("destructive-action");
     let keep = gtk::Button::with_label("Keep it locked");
     keep.add_css_class("suggested-action");
@@ -271,9 +308,6 @@ fn warn_downgraded(app: &gtk::Application, parent: Option<&gtk::Window>, done: i
         let finish = finish.clone();
         keep.connect_clicked(move |_| finish(false));
     }
-    accept.connect_clicked(move |_| {
-        get().accept_downgrade();
-        finish(true);
-    });
+    accept.connect_clicked(move |_| finish(true));
     window.present();
 }

@@ -29,3 +29,7 @@ sudo apt install libwebkitgtk-6.0-dev libgtk-4-dev pkg-config
 cargo build --release
 ./target/release/wisp [URL...]
 ```
+
+## License
+
+MIT or Apache-2.0, at your option.

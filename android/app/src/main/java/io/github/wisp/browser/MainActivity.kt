@@ -1535,6 +1535,21 @@ class MainActivity : Activity(), Plugins.Ui {
         }
     }
 
+    /** The first vault, or one in place of a damaged one (which is kept under another name). */
+    private fun newVault(password: String?) =
+        if (Engine.core.vaultStatus().damaged) Engine.core.vaultStartOver(password) else Engine.core.vaultCreate(password)
+
+    /** The vault's file can't be read: nothing is replaced unless you say so. */
+    private fun damagedVault(then: () -> Unit) {
+        SecureDialog(this)
+            .setTitle("Wisp's vault is damaged")
+            .setMessage("The file that holds the key to what Wisp keeps can't be read. Your saved logins, bookmarks, history and tabs are still on this phone, but can't be opened without it, and nothing has been changed.\n\nStarting over sets up a new, empty vault; what's there now is kept under other names. Logins and bookmarks you sync come back once you connect your sync account again.")
+            .setPositiveButton("Start over") { _, _ -> setupVault(then) }
+            .setNegativeButton("Not now") { _, _ -> then() }
+            .setCancelable(false)
+            .show()
+    }
+
     private fun setupVault(then: () -> Unit) {
         val one = passwordField("Password")
         val two = passwordField("Password again")
@@ -1548,14 +1563,15 @@ class MainActivity : Activity(), Plugins.Ui {
                 when {
                     pw.isEmpty() -> { Toast.makeText(this, "Type a password, or choose No password", Toast.LENGTH_LONG).show(); setupVault(then) }
                     pw != two.text.toString() -> { Toast.makeText(this, "The passwords differ", Toast.LENGTH_LONG).show(); setupVault(then) }
-                    else -> vaultWork("Setting up…", { Engine.core.vaultCreate(pw) }) { e -> if (e != null) Toast.makeText(this, e, Toast.LENGTH_LONG).show(); then() }
+                    else -> vaultWork("Setting up…", { newVault(pw) }) { e -> if (e != null) Toast.makeText(this, e, Toast.LENGTH_LONG).show(); then() }
                 }
             }
-            .setNegativeButton("No password") { _, _ -> vaultWork("Setting up…", { Engine.core.vaultCreate(null) }) { _ -> then() } }
+            .setNegativeButton("No password") { _, _ -> vaultWork("Setting up…", { newVault(null) }) { _ -> then() } }
             .show()
     }
 
     private fun unlockVault(then: () -> Unit) {
+        if (Engine.core.vaultStatus().damaged) return damagedVault(then)
         val field = passwordField("Wisp password")
         SecureDialog(this)
             .setTitle("Unlock Wisp")

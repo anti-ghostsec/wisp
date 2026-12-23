@@ -82,6 +82,16 @@ pub fn default_sync_service() -> String {
     wisp_core::sync::DEFAULT_SERVICE.to_string()
 }
 
+/// The host a login saved at `url` is kept by, and the rough site that host
+/// is part of (for Wisp for Windows, which fills logins itself).
+pub fn login_host(url: &str) -> Option<String> {
+    plugins::entry_host(url)
+}
+
+pub fn login_site(host: &str) -> String {
+    plugins::site_of(host)
+}
+
 #[derive(uniffi::Record)]
 pub struct SyncAccount {
     pub service: String,
@@ -98,6 +108,9 @@ pub struct VaultStatus {
     pub unlocked: bool,
     /// The file lost its password without Wisp removing it.
     pub downgraded: bool,
+    /// There's a vault file, but it can't be read: `vault_start_over`, once
+    /// the user says so, or the file put back from a backup.
+    pub damaged: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -337,7 +350,7 @@ impl Core {
     pub fn vault_status(&self) -> Result<VaultStatus, WispError> {
         self.run(|_| {
             let v = vault::get();
-            VaultStatus { exists: v.exists(), has_password: v.protected(), unlocked: v.is_open(), downgraded: v.downgraded() }
+            VaultStatus { exists: v.exists(), has_password: v.protected(), unlocked: v.is_open(), downgraded: v.downgraded(), damaged: v.damaged() }
         })
     }
 
@@ -345,6 +358,12 @@ impl Core {
     /// (Argon2id): call it off the UI thread.
     pub fn vault_create(&self, password: Option<String>) -> Result<(), WispError> {
         self.run_async(move |_| async move { vault::get().create(password).await })?.map_err(WispError::from)
+    }
+
+    /// Set up a new vault in place of a damaged one, which is kept under
+    /// another name with what its key sealed. Only once the user said so.
+    pub fn vault_start_over(&self, password: Option<String>) -> Result<(), WispError> {
+        self.run_async(move |_| async move { vault::get().start_over(password).await })?.map_err(WispError::from)
     }
 
     pub fn vault_unlock(&self, password: String) -> Result<(), WispError> {

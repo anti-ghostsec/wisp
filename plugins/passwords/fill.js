@@ -1,6 +1,13 @@
 // Fills saved logins and offers to save new ones. Runs in the plugin's
 // isolated world: the page can't see this code, the credentials or `wisp`.
+//
+// Wisp for Windows has no isolated worlds (Chromium gives embedders none), so
+// the page could get at anything this script is handed. There Wisp keeps the
+// logins to itself (`wisp.logins`): it shows them in a menu of its own, this
+// script gets only the one picked, to fill in, and Wisp's own bar offers to
+// save new ones. This script then only finds the fields.
 (() => {
+  const native = wisp.logins;
   // Hosts kept with their port, since each port is usually a different app:
   // local names and addresses given as numbers (as Wisp keys them too).
   const isLocal = (h) => h === "localhost" || /\.(localhost|test)$/.test(h) || /^\d+\.\d+\.\d+\.\d+$/.test(h) || h.startsWith("[");
@@ -123,13 +130,8 @@
       .filter((e) => e && e.password);
     saved = savedFor(host);
     lastUsed = (await wisp.storage.get("used")) || {};
-    // Forget logins that no longer exist.
-    const ids = new Set(entries.map((e) => String(e.id)));
-    const stale = Object.keys(lastUsed).filter((id) => !ids.has(id));
-    if (stale.length) {
-      stale.forEach((id) => delete lastUsed[id]);
-      wisp.storage.set("used", lastUsed);
-    }
+    // (Only this host's logins are known here, so the ones that no longer
+    // exist are forgotten on the plugin's own page, which sees them all.)
     sortSaved();
     return saved;
   };
@@ -140,7 +142,7 @@
   // Sent at once, without waiting on anything: logging in usually leaves
   // the page within milliseconds.
   const markUsed = (cred) => {
-    if (!cred) return;
+    if (!cred || native) return;
     lastUsed = { ...lastUsed, [cred.id]: Date.now() };
     wisp.storage.set("used", lastUsed);
     if (saved) sortSaved();
@@ -152,6 +154,7 @@
   const rememberUsername = (value) => {
     if (!value || value === typedUsername) return;
     typedUsername = value;
+    if (native) return void native.user(value);
     wisp.session.set("user:" + site, { value, at: Date.now() });
   };
   const recentUsername = async () => {
@@ -213,7 +216,19 @@
   const MENU_DELAY_MS = 500;
   const closeMenu = () => { menu?.remove(); menu = null; };
 
+  // Wisp's own menu, under the field.
+  const pickNatively = async (field) => {
+    const pw = isPassword(field) ? field : null;
+    const r = field.getBoundingClientRect();
+    const known = pw ? usernameFieldFor(pw)?.value || hiddenUsername(pw) || typedUsername : "";
+    const picked = await native.pick({ known, password: !!pw, x: r.left, y: r.bottom + 4 });
+    if (!picked || !field.isConnected) return;
+    if (picked.generate) generateInto(field);
+    else fillFrom(field, picked);
+  };
+
   const openMenu = async (field) => {
+    if (native) return pickNatively(field).catch(() => {});
     closeMenu();
     const creds = await loadSaved();
     const pw = isPassword(field) ? field : null;
@@ -296,12 +311,18 @@
     if (!(el instanceof HTMLInputElement)) return;
     if (isPassword(el)) {
       showKey(el);
+      // Wisp's own menu takes the keyboard, so it waits for a click on the key.
+      if (native) return;
       const creds = await loadSaved();
       // Offer the choice straight away.
       if (!el.value && !el.dataset.wispOffered && (isNewPassword(el) || creds.length)) {
         el.dataset.wispOffered = "1";
         openMenu(el);
       }
+    } else if (native) {
+      // Whether a login is saved here isn't told, so the key goes by how
+      // the page looks: a login's username field.
+      if (isUsernameField(el) && (/username/.test(el.autocomplete) || passwordFields().length)) showKey(el);
     } else if (isUsernameField(el) && (await loadSaved()).length) {
       showKey(el);
       if (!el.value && !el.dataset.wispOffered) {
@@ -381,6 +402,10 @@
       origin: location.origin,
       at: Date.now(),
     };
+    if (native) {
+      native.typed({ username: pending.username, password, values: pending.values, isNew: pending.isNew }).catch(() => {});
+      return watchForSuccess(pw);
+    }
     // The page after a redirect, on another host, gets none of this host's
     // logins: what it needs of them to offer saving is worked out here.
     pending.known = saved && saved.map((c) => known(c, pending));
@@ -417,6 +442,7 @@
 
   let offered = false;
   const checkPending = async () => {
+    if (native) return void native.check(passwordFields().some((f) => !f.value)).catch(() => {});
     if (offered) return;
     const key = "pending:" + site;
     const p = await wisp.session.get(key);

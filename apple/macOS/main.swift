@@ -824,23 +824,40 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSTextFieldDele
         }
     }
 
+    /// The first vault, or one in place of a damaged one (which is kept
+    /// under another name).
+    private static func newVault(_ password: String?) throws {
+        if try WispCore.shared.vaultStatus().damaged {
+            try WispCore.shared.vaultStartOver(password: password)
+        } else {
+            try WispCore.shared.vaultCreate(password: password)
+        }
+    }
+
+    /// The vault's file can't be read: nothing is replaced unless you say so.
+    private func damagedVault(_ then: @escaping () -> Void) {
+        let (r, _) = alert("Wisp's vault is damaged", "The file that holds the key to what Wisp keeps can't be read. Your saved logins, bookmarks, history and tabs are still on this Mac, but can't be opened without it, and nothing has been changed.\n\nStarting over sets up a new, empty vault; what's there now is kept under other names. Logins and bookmarks you sync come back once you connect your sync account again.", ["Not now", "Start over"])
+        if r == 1 { setupVault(then) } else { then() }
+    }
+
     private func setupVault(_ then: @escaping () -> Void) {
         let (r, f) = alert("Choose a Wisp password", "It locks your saved logins, bookmarks, history and tabs on this Mac. Without one they're still kept, sealed with a key stored beside them.",
                            ["Use password", "No password"], fields: [("Password", true, ""), ("Password again", true, "")])
         if r == 1 {
-            return work("Setting up…", { try WispCore.shared.vaultCreate(password: nil) }) { _ in then() }
+            return work("Setting up…", { try Self.newVault(nil) }) { _ in then() }
         }
         guard !f[0].isEmpty, f[0] == f[1] else {
             say(f[0].isEmpty ? "Type a password, or choose No password" : "The passwords differ")
             return setupVault(then)
         }
-        work("Setting up…", { try WispCore.shared.vaultCreate(password: f[0]) }) { [weak self] why in
+        work("Setting up…", { try Self.newVault(f[0]) }) { [weak self] why in
             if let why = why { self?.say(why) }
             then()
         }
     }
 
     private func unlockVault(_ then: @escaping () -> Void) {
+        if (try? WispCore.shared.vaultStatus().damaged) == true { return damagedVault(then) }
         let (r, f) = alert("Unlock Wisp", "", ["Unlock", "Not now"], fields: [("Wisp password", true, "")])
         guard r == 0 else { return then() }
         let typed = f[0]

@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 mod clipboard;
 mod host;
+mod logins;
 mod pages;
 mod plugins;
 mod renderer;

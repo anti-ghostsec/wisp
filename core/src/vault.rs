@@ -27,6 +27,9 @@ use std::rc::Rc;
 /// What a call that needs the vault says while it's locked.
 pub const LOCKED: &str = "Wisp is locked: unlock it in ☰ → Wisp password to use saved bookmarks and passwords";
 
+/// What a call that needs the vault says when its file can't be read.
+pub const DAMAGED: &str = "Wisp's vault file (vault.json) is damaged. Put it back from a backup, or start over.";
+
 /// Argon2id: 64 MiB, 3 passes. About half a second, once per start.
 const MEMORY_KIB: u32 = 64 * 1024;
 const PASSES: u32 = 3;
@@ -145,6 +148,10 @@ pub struct Vault {
     /// The file says "no password" though this vault had one, and it wasn't
     /// Wisp that removed it (see `protection_lost`).
     downgraded: Cell<bool>,
+    /// There's a vault file, but it can't be read as one. Never taken for a
+    /// first start: a new vault in its place has a new key, and nothing
+    /// kept before could be opened again (see `start_over`).
+    damaged: Cell<bool>,
 }
 
 thread_local! {
@@ -300,14 +307,90 @@ async fn new_seal(password: Option<String>) -> Result<(Sealed, Key), String> {
     }
 }
 
+/// The vault file at `path`: None if there is none (a first start), an
+/// error if there is one that can't be read or isn't a whole vault.
+fn read_vault(path: &Path) -> Result<Option<Sealed>, String> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+        Ok(_) => {}
+    }
+    if fs::metadata(path).map_err(|e| e.to_string())?.len() > MAX_VAULT_BYTES {
+        return Err("it's too big to be a vault".into());
+    }
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let sealed: Sealed = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    check_whole(&sealed)?;
+    Ok(Some(sealed))
+}
+
+/// Whether a vault can be opened at all, as far as that shows without its
+/// password.
+fn check_whole(s: &Sealed) -> Result<(), String> {
+    match s.kdf.as_str() {
+        "argon2id" => {
+            let salt = B64.decode(&s.salt).map_err(|_| "its salt is damaged")?;
+            check_kdf(s.m_kib, s.t, s.p, salt.len())?;
+            match B64.decode(s.secrets.trim()) {
+                Ok(secrets) if !secrets.is_empty() => Ok(()),
+                _ => Err("what it holds is damaged".into()),
+            }
+        }
+        "none" => {
+            let kek = decode_key(&s.kek).map(Key).ok_or("its key is damaged")?;
+            unseal(&kek, &s.secrets).map(|_| ()).map_err(|_| "what it holds is damaged".into())
+        }
+        other => Err(format!("unknown kind of vault: {other}")),
+    }
+}
+
+/// The vault file and the sealed data files there are when a new vault is
+/// about to be made.
+fn kept_by_another_vault() -> Vec<PathBuf> {
+    let sealed = data_files().into_iter().map(|(path, _)| path).filter(|p| !fs::read_to_string(p).is_ok_and(|t| is_unsealed_plugin_data(p, &t)));
+    std::iter::once(vault_path()).chain(sealed).filter(|p| fs::symlink_metadata(p).is_ok()).collect()
+}
+
+/// Plugin data from before it was encrypted, which a new vault takes in.
+fn is_unsealed_plugin_data(path: &Path, text: &str) -> bool {
+    path.starts_with(plugin_data_dir()) && is_plain_json(text)
+}
+
+/// Rename each file to its name with `.old-1` after it (or the first number
+/// that's free for all of them, so files set aside together share it).
+fn set_aside(files: &[PathBuf]) -> std::io::Result<()> {
+    let aside = |p: &Path, n: u32| {
+        let mut name = p.as_os_str().to_owned();
+        name.push(format!(".old-{n}"));
+        PathBuf::from(name)
+    };
+    let n = (1..).find(|n| files.iter().all(|p| fs::symlink_metadata(aside(p, *n)).is_err())).unwrap_or(1);
+    // The vault itself goes last: stopped halfway, the next start still
+    // finds it damaged and asks again.
+    for p in files.iter().rev() {
+        fs::rename(p, aside(p, n))?;
+        eprintln!("wisp: {} is kept as {}", p.display(), aside(p, n).display());
+    }
+    Ok(())
+}
+
 impl Vault {
     fn load() -> Vault {
-        let small = fs::metadata(vault_path()).is_ok_and(|m| m.len() <= MAX_VAULT_BYTES);
-        let sealed: Option<Sealed> =
-            if small { fs::read_to_string(vault_path()).ok().and_then(|t| serde_json::from_str(&t).ok()) } else { None };
+        let (sealed, damaged) = match read_vault(&vault_path()) {
+            Ok(sealed) => (sealed, false),
+            Err(e) => {
+                eprintln!("wisp: {} can't be used: {e}", vault_path().display());
+                (None, true)
+            }
+        };
         let marker = fs::read_to_string(marker_path()).ok();
         let downgraded = sealed.as_ref().is_some_and(|s| protection_lost(&s.kdf, marker.as_deref()));
-        let vault = Vault { sealed: RefCell::new(sealed), open: RefCell::new(None), downgraded: Cell::new(downgraded) };
+        let vault = Vault {
+            sealed: RefCell::new(sealed),
+            open: RefCell::new(None),
+            downgraded: Cell::new(downgraded),
+            damaged: Cell::new(damaged),
+        };
         // A vault that lost its password behind Wisp's back isn't opened
         // until the user has been told (`warn_downgraded`).
         if !downgraded {
@@ -353,9 +436,31 @@ impl Vault {
         }
     }
 
-    /// The vault has been set up (with a password or without).
+    /// The vault has been set up (with a password or without). A damaged
+    /// one was too.
     pub fn exists(&self) -> bool {
-        self.sealed.borrow().is_some()
+        self.damaged.get() || self.sealed.borrow().is_some()
+    }
+
+    /// There's a vault file, but it can't be read (`start_over` is the way
+    /// on, or the file put back from a backup and Wisp started again).
+    pub fn damaged(&self) -> bool {
+        self.damaged.get()
+    }
+
+    /// A new vault though the one there is damaged (the user said so). The
+    /// damaged file, and what was sealed with the key in it, are kept under
+    /// other names: with a good copy of the vault they can be read again.
+    pub async fn start_over(&self, password: Option<String>) -> Result<(), String> {
+        if !self.damaged.get() {
+            return Err("the vault isn't damaged".into());
+        }
+        // The file may be readable after all by now (put back from a
+        // backup, a disk that answers again): then it's that one to use.
+        if matches!(read_vault(&vault_path()), Ok(Some(_))) {
+            return Err("The vault file can be read again. Quit Wisp and start it again to use it.".into());
+        }
+        self.create_new(password).await
     }
 
     /// It's locked with a password.
@@ -393,6 +498,9 @@ impl Vault {
     }
 
     pub async fn unlock(&self, password: &str) -> Result<(), String> {
+        if self.damaged.get() {
+            return Err(DAMAGED.into());
+        }
         let s = self.sealed.borrow().clone().ok_or("no vault yet")?;
         if s.kdf != "argon2id" {
             return Err(format!("unknown kind of vault: {}", s.kdf));
@@ -412,10 +520,18 @@ impl Vault {
     /// history and tabs were encrypted with, the sync login, and plugin
     /// data. Those old files are wiped.
     pub async fn create(&self, password: Option<String>) -> Result<(), String> {
+        if self.damaged.get() {
+            return Err(DAMAGED.into());
+        }
         if self.exists() {
             return Err("there is a vault already".into());
         }
+        self.create_new(password).await
+    }
+
+    async fn create_new(&self, password: Option<String>) -> Result<(), String> {
         let legacy_key = fs::read_to_string(legacy_key_path()).ok().and_then(|t| decode_key(&t));
+        let legacy_key_missing = legacy_key.is_none();
         let key = match legacy_key {
             Some(k) => Key(k),
             None => random_key()?,
@@ -425,10 +541,17 @@ impl Vault {
         let protected = password.is_some();
         let (mut header, kek) = new_seal(password).await?;
         header.secrets = seal(&kek, &secrets)?;
+        // What another vault's key sealed can't be read with this one's,
+        // and would be written over: moved out of the way instead. (With an
+        // older Wisp's key, what's there is carried on with.)
+        if legacy_key_missing || self.damaged.get() {
+            set_aside(&kept_by_another_vault()).map_err(|e| format!("couldn't move the old files out of the way: {e}"))?;
+        }
         write_private(&vault_path(), &serde_json::to_string_pretty(&header).map_err(|e| e.to_string())?)
             .map_err(|e| format!("couldn't save the vault: {e}"))?;
         *self.sealed.borrow_mut() = Some(header);
         *self.open.borrow_mut() = Some((secrets, kek));
+        self.damaged.set(false);
         remember_protection(protected);
         self.seal_plain_plugin_data();
         wipe(&legacy_key_path());
@@ -815,7 +938,7 @@ mod tests {
         if config::data_dir() != root.join("data") {
             return;
         }
-        let vault = Vault { sealed: RefCell::new(None), open: RefCell::new(None), downgraded: Cell::new(false) };
+        let vault = Vault { sealed: RefCell::new(None), open: RefCell::new(None), downgraded: Cell::new(false), damaged: Cell::new(false) };
         now(vault.create(None)).unwrap();
         let history = crate::state::history_path();
         let local = crate::sync::local_path();
@@ -850,6 +973,53 @@ mod tests {
         assert_ne!(blob, old_local);
         let reopened = Vault::load();
         assert_eq!(reopened.data_key(), Some(renewed));
+
+        // A damaged vault file is never a first start: not when it's cut
+        // short, empty, not a vault, or holds something else than it did.
+        let good = fs::read_to_string(vault_path()).unwrap();
+        let sealed_local = fs::read_to_string(&local).unwrap();
+        let mut swapped: Json = serde_json::from_str(&good).unwrap();
+        swapped["secrets"] = json!("AAAA");
+        let cut = good[..good.len() / 2].to_string();
+        for bad in [cut, String::new(), "{}".into(), "\0\0\0\0".into(), swapped.to_string()] {
+            fs::write(vault_path(), &bad).unwrap();
+            let v = Vault::load();
+            assert!(v.damaged() && v.exists() && !v.is_open() && v.wants_password(), "{bad:?}");
+            assert_eq!(now(v.create(None)).unwrap_err(), DAMAGED);
+            assert_eq!(now(v.unlock("x")).unwrap_err(), DAMAGED);
+            assert!(v.write_sealed(&local, "{}", true).is_err());
+            assert_eq!(fs::read_to_string(vault_path()).unwrap(), bad);
+            assert_eq!(fs::read_to_string(&local).unwrap(), sealed_local);
+        }
+        // A folder there, or bytes that aren't text, are no first start either.
+        fs::write(vault_path(), [0xff, 0xfe, 0x00]).unwrap();
+        let v = Vault::load();
+        assert!(v.damaged());
+        // Put back meanwhile: starting over is refused.
+        fs::write(vault_path(), &good).unwrap();
+        assert!(now(v.start_over(None)).is_err());
+        assert_eq!(fs::read_to_string(vault_path()).unwrap(), good);
+        // Started over: a new key, and what the old one sealed is kept.
+        fs::write(vault_path(), "damaged").unwrap();
+        now(v.start_over(None)).unwrap();
+        assert!(!v.damaged() && v.is_open());
+        assert_ne!(v.data_key(), Some(renewed));
+        let old = |p: &Path| PathBuf::from(format!("{}.old-1", p.display()));
+        assert_eq!(fs::read_to_string(old(&vault_path())).unwrap(), "damaged");
+        assert_eq!(fs::read_to_string(old(&local)).unwrap(), sealed_local);
+        assert!(v.read_sealed(&local, true).is_none());
+        v.write_sealed(&local, "{\"t\":2}", true).unwrap();
+        // The good vault and the kept files put back: all there again.
+        fs::write(vault_path(), &good).unwrap();
+        fs::copy(old(&local), &local).unwrap();
+        assert_eq!(Vault::load().read_sealed(&local, true).unwrap(), "{\"t\":1}");
+        // The vault file gone altogether: a first start, but what's sealed
+        // is kept, under the next free number.
+        fs::remove_file(vault_path()).unwrap();
+        let v = Vault::load();
+        assert!(!v.damaged() && !v.exists());
+        now(v.create(None)).unwrap();
+        assert_eq!(fs::read_to_string(format!("{}.old-2", local.display())).unwrap(), sealed_local);
         let _ = fs::remove_dir_all(&root);
     }
 

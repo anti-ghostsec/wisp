@@ -811,10 +811,28 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, WKNavi
         }
     }
 
+    /// The first vault, or one in place of a damaged one (which is kept
+    /// under another name).
+    private static func newVault(_ password: String?) throws {
+        if try WispCore.shared.vaultStatus().damaged {
+            try WispCore.shared.vaultStartOver(password: password)
+        } else {
+            try WispCore.shared.vaultCreate(password: password)
+        }
+    }
+
+    /// The vault's file can't be read: nothing is replaced unless you say so.
+    private func damagedVault(_ then: @escaping () -> Void) {
+        let a = UIAlertController(title: "Wisp's vault is damaged", message: "The file that holds the key to what Wisp keeps can't be read. Your saved logins, bookmarks, history and tabs are still on this device, but can't be opened without it, and nothing has been changed.\n\nStarting over sets up a new, empty vault; what's there now is kept under other names. Logins and bookmarks you sync come back once you connect your sync account again.", preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "Not now", style: .cancel) { _ in then() })
+        a.addAction(UIAlertAction(title: "Start over", style: .destructive) { [weak self] _ in self?.setupVault(then) })
+        present(a, animated: true)
+    }
+
     private func setupVault(_ then: @escaping () -> Void) {
         let a = passwordAlert("Choose a Wisp password", "It locks your saved logins, bookmarks, history and tabs on this device. Without one they're still kept, sealed with a key stored beside them.", fields: ["Password", "Password again"])
         a.addAction(UIAlertAction(title: "No password", style: .cancel) { [weak self] _ in
-            self?.vaultWork("Setting up…", { try WispCore.shared.vaultCreate(password: nil) }) { _ in then() }
+            self?.vaultWork("Setting up…", { try Self.newVault(nil) }) { _ in then() }
         })
         a.addAction(UIAlertAction(title: "Use password", style: .default) { [weak self] _ in
             let one = a.textFields?[0].text ?? "", two = a.textFields?[1].text ?? ""
@@ -823,7 +841,7 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, WKNavi
                 self?.setupVault(then)
                 return
             }
-            self?.vaultWork("Setting up…", { try WispCore.shared.vaultCreate(password: one) }) { why in
+            self?.vaultWork("Setting up…", { try Self.newVault(one) }) { why in
                 if let why = why { self?.toast(why) }
                 then()
             }
@@ -832,6 +850,7 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, WKNavi
     }
 
     private func unlockVault(_ then: @escaping () -> Void) {
+        if (try? WispCore.shared.vaultStatus().damaged) == true { return damagedVault(then) }
         let a = passwordAlert("Unlock Wisp", nil, fields: ["Wisp password"])
         a.addAction(UIAlertAction(title: "Not now", style: .cancel) { _ in then() })
         a.addAction(UIAlertAction(title: "Unlock", style: .default) { [weak self] _ in

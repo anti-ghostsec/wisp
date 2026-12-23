@@ -1113,12 +1113,11 @@ impl PluginHost {
     }
 }
 
-/// `wisp._emit(kind, data)` in a view, in the plugin's world.
 /// How Wisp's pages reach `url`, for a native helper to go the same way:
 /// "direct", a proxy ("socks5h://host:port", "http://host:port"), or
 /// "blocked" when it can't be told (the helper then goes nowhere rather
 /// than straight from this computer's address).
-async fn native_route(url: &str) -> String {
+pub async fn native_route(url: &str) -> String {
     match gio::ProxyResolver::default().lookup_future(url).await {
         Ok(proxies) => proxies.first().map(|p| route_from_proxy(p)).unwrap_or_else(|| "blocked".into()),
         Err(_) => "blocked".into(),
@@ -1146,6 +1145,7 @@ fn route_from_proxy(proxy: &str) -> String {
     format!("{scheme}://{rest}")
 }
 
+/// `wisp._emit(kind, data)` in a view, in the plugin's world.
 fn emit(view: &WebView, p: &Plugin, kind: &str, data: &Json) {
     let js = format!("globalThis.wisp && wisp._emit({}, {data});", Json::from(kind));
     view.evaluate_javascript(&js, Some(&p.world()), None, None::<&gio::Cancellable>, |_| {});

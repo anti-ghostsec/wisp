@@ -2,6 +2,7 @@
 name = "wisp-core"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 description = "Wisp's engine-independent parts: settings, privacy rules, ad-block lists, the vault, history, sync and the plugin API's rules"
 
 [dependencies]

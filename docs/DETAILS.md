@@ -172,6 +172,9 @@ your password" prompt) is never filled automatically or offered for saving.
 
 Logins are only filled when you pick one: the key button's list opens when
 you click into a login field, and nothing is put into a page before that.
+On Windows, where a page's scripts could get at what a plugin puts in it, the
+list is a menu of Wisp's own that opens from the key, and a page is given
+nothing but the login you pick; the offer to save one is a bar under the tabs.
 
 Local servers work too, over plain HTTP: `localhost`, `*.localhost`,
 `*.test` and loopback or private-network addresses (a dev server, your
@@ -246,6 +249,13 @@ a password. If `vault.json` turns up without one though you never removed it
 in Wisp, the file was replaced: Wisp says so when it starts and stays locked
 unless you choose to go on without a password. Keys and passwords are wiped
 from Wisp's memory when they're no longer needed.
+
+If `vault.json` is damaged, or gone while what it locks is still there, Wisp
+says so and stays locked; it doesn't set up a new vault by itself. Put the
+file back from a backup and start Wisp again, or choose **Start over** for a
+new, empty vault. Then the damaged file and everything its key locked are
+kept beside the new ones as `.old-1` (`.old-2`...), so they can still be read
+if a good copy of `vault.json` turns up.
 
 Older Wisps kept the sync login (`sync.json`) and the history key
 (`state.key`) unsealed; they're moved into the vault and wiped on the first
@@ -349,6 +359,12 @@ yt-dlp) starts only once you've allowed it, which Wisp asks the first time.
 and file-name options only: ones that run programs or reach other files
 (`--exec`, `-o`, `--config-locations`, …) are refused, and the yt-dlp path
 must name a `yt-dlp` program.
+
+VidGrab goes through the same proxy as Wisp's pages. Live streams are the
+exception: only `ffmpeg` can fetch those, and it knows `http://` proxies but
+not SOCKS ones, so not Tor. With one of those a live stream isn't downloaded,
+and VidGrab says why; `ffmpeg` is kept from connecting by itself, as that
+would be from your own address.
 
 **Element Blocker** hides things the ad blocker misses, such as a
 newsletter pop-up or a "disable your ad blocker" wall. Nothing is blocked

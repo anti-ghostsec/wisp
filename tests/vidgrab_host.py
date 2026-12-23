@@ -57,6 +57,45 @@ class YtdlpPath(unittest.TestCase):
         self.assertNotEqual(v.find_ytdlp("/bin/sh"), ["/bin/sh"])
 
 
+class FfmpegRoute(unittest.TestCase):
+    """ffmpeg follows http:// proxies only; with others it must reach nothing."""
+
+    def allowed(self, route):
+        args = v.ffmpeg_route_args(route)
+        self.assertEqual(args[0], "--downloader-args")
+        return args[1].removeprefix("ffmpeg_i:-protocol_whitelist ").split(",")
+
+    def test_routes(self):
+        for r in ["socks5h://127.0.0.1:9050", "socks4a://127.0.0.1:9050", "https://proxy:443"]:
+            with self.subTest(r=r):
+                self.assertFalse({"http", "https", "tcp", "tls", "udp", "rtmp"} & set(self.allowed(r)))
+        web = self.allowed("http://127.0.0.1:7890")
+        self.assertIn("https", web)
+        self.assertFalse({"rtmp", "udp", "rtp", "srt"} & set(web))
+        self.assertEqual(v.ffmpeg_route_args("direct"), [])
+
+    def test_the_environments_proxy_counts_without_a_route(self):
+        kept = dict(os.environ)
+        try:
+            for name in list(os.environ):
+                if name.lower() in v.PROXY_VARS:
+                    del os.environ[name]
+            self.assertEqual(v.ffmpeg_route_args(None), [])
+            os.environ["all_proxy"] = "socks5h://127.0.0.1:9050"
+            self.assertNotIn("https", self.allowed(None))
+        finally:
+            os.environ.clear()
+            os.environ.update(kept)
+
+    def test_in_the_command(self):
+        with tempfile.TemporaryDirectory() as d:
+            msg = {"url": "https://example.com/v", "route": "socks5h://127.0.0.1:9050", "options": {"outputDir": d}}
+            cmd, _ = v.build_download_cmd(["yt-dlp"], msg)
+            self.assertIn("ffmpeg_i:-protocol_whitelist " + v.FFMPEG_LOCAL, cmd)
+            self.assertTrue(cmd[cmd.index("-f") + 1].endswith(")" + v.NO_PROXY_FORMATS))
+            self.assertEqual(cmd[-2:], ["--", "https://example.com/v"])
+
+
 class HttpsOnly(unittest.TestCase):
     def test_web_addresses_go_over_https(self):
         self.assertEqual(v.https_url("https://a.com/x"), "https://a.com/x")

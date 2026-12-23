@@ -2,6 +2,7 @@
 name = "wisp-ffi"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 description = "wisp-core for Wisp on Android: its own thread, and bindings for Kotlin (UniFFI)"
 
 [workspace]

@@ -12,6 +12,12 @@
 //! can't call a plugin's API, and Wisp checks every call against the frame's
 //! address (the plugin must run there) all the same.
 //!
+//! What a plugin's script is handed, though, a page can get at: it can swap
+//! the built-ins (`Array.prototype.map`...) the script handles it with. So
+//! in a web page a script is only answered what that page may know: no
+//! saved logins (they're picked in Wisp's own menu, see `logins`), and no
+//! other site's blocked elements.
+//!
 //! VidGrab, which runs a program on the computer, isn't among them.
 
 use crate::host::{self, core};
@@ -245,6 +251,18 @@ pub fn matches(include: &[String], exclude: &[String], url: &str) -> bool {
 /// real thing.
 fn prelude(p: &Plugin) -> String {
     let meta = json!({ "id": p.id, "name": p.name }).to_string();
+    // Saved logins stay with Wisp: see `logins`.
+    let logins = if p.id == "passwords" {
+        r#"logins: freeze({
+      pick: (field) => call("logins.pick", field),
+      typed: (login) => call("logins.typed", login),
+      user: (user) => call("logins.user", { user }),
+      check: (empty) => call("logins.check", { empty }),
+    }),
+    "#
+    } else {
+        ""
+    };
     format!(
         r#"(function (native) {{
   "use strict";
@@ -252,7 +270,8 @@ fn prelude(p: &Plugin) -> String {
   const P = Promise, E = Error, M = Map, mget = M.prototype.get, mset = M.prototype.set, mdel = M.prototype.delete;
   const push = Array.prototype.push;
   const pending = new M();
-  let next = 1;
+  // (Not from 1: an answer meant for the page before is no call of this one's.)
+  let next = 1 + Math.floor(Math.random() * 1e9);
   const call = (op, args = {{}}) => new P((resolve, reject) => {{
     const id = next++;
     apply(mset, pending, [id, {{ resolve, reject }}]);
@@ -305,7 +324,7 @@ fn prelude(p: &Plugin) -> String {
       go: (url) => call("tabs.go", {{ url }}),
     }}),
     notify: (title, body = "") => call("notify", {{ title, body }}),
-    log: (...parts) => call("log", {{ message: parts.map(String).join(" ") }}),
+    {logins}log: (...parts) => call("log", {{ message: parts.map(String).join(" ") }}),
     on: (type, fn) => {{ apply(push, listeners[type] = listeners[type] || [], [fn]); }},
   }});
 }})"#
@@ -343,14 +362,61 @@ pub fn renderer_payload() -> String {
 
 // ---- calls from plugins ----
 
-/// A call from plugin `id`'s scripts in a frame at `page`. The answer is
-/// JSON (empty for none), or what went wrong.
-pub fn call(id: &str, op: &str, args: &str, page: &str) -> Result<String, String> {
+/// A page's host as the Element Blocker keys its rules (its `site`).
+fn blocker_site(page: &str) -> Option<String> {
+    let host = wisp_ffi::login_host(page)?;
+    let (bare, port) = host.rsplit_once(':').unwrap_or((&host, ""));
+    let has_port = !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) && (!bare.contains(':') || bare.ends_with(']'));
+    Some(if has_port { bare.to_string() } else { host })
+}
+
+/// The Element Blocker's rules in a web page: only its own site's are
+/// answered, and only those can be changed. The others would tell the page
+/// where else you've been.
+fn own_rules(p: &Plugin, op: &str, args: &str, page: &str) -> Result<String, String> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let args: Json = serde_json::from_str(args).unwrap_or(Json::Null);
+    let site = blocker_site(page).ok_or("not a web page")?;
+    if args["key"] != "rules" {
+        return Err("not in a web page".into());
+    }
+    let ask = |op: &str, args: Json| {
+        core().plugin_call(p.id.clone(), op.into(), args.to_string(), Some(page.to_string()), false).map_err(|e| e.to_string())
+    };
+    let all = ask("storage.get", json!({ "key": "rules" }))?.and_then(|t| serde_json::from_str::<Json>(&t).ok()).unwrap_or_default();
+    let mut all = all.as_object().cloned().unwrap_or_default();
+    match op {
+        "storage.get" => Ok(json!({ site.clone(): all.get(&site).cloned().unwrap_or_else(|| json!([])) }).to_string()),
+        "storage.set" => {
+            match args["value"].get(&site) {
+                Some(rules) => all.insert(site, rules.clone()),
+                None => all.remove(&site),
+            };
+            ask("storage.set", json!({ "key": "rules", "value": all })).map(|_| String::new())
+        }
+        _ => Err("not in a web page".into()),
+    }
+}
+
+/// A call from plugin `id`'s scripts in a frame at `page` (`main_frame`: the
+/// page itself) of the tab with `browser`. The answer is JSON (empty for
+/// none), or what went wrong.
+pub fn call(id: &str, op: &str, args: &str, page: &str, main_frame: bool, browser: i32) -> Result<String, String> {
     let p = get(id).filter(|p| p.enabled).ok_or_else(|| format!("no plugin '{id}' is enabled"))?;
     if !p.runs_at(page) {
         return Err("this plugin doesn't run on this page".into());
     }
     let own = page.starts_with(&format!("wisp-plugin://{}/", p.id));
+    if !own && p.id == "passwords" {
+        return match op {
+            "log" => Ok(String::new()),
+            _ => crate::logins::call(op, args, page, main_frame, browser),
+        };
+    }
+    if !own && p.id == "element-blocker" && op.starts_with("storage.") {
+        return own_rules(&p, op, args, page);
+    }
     match core().plugin_call(p.id.clone(), op.to_string(), args.to_string(), Some(page.to_string()), own) {
         Ok(Some(v)) => Ok(if v == "null" { String::new() } else { v }),
         Ok(None) => host_call(&p, op, args),
@@ -685,4 +751,22 @@ pub fn shortcut(s: &str) -> Option<(u32, i32)> {
     }
     let c = rest.chars().next()?.to_ascii_uppercase();
     c.is_ascii_alphanumeric().then_some((mods, c as i32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whose_rules() {
+        for (url, site) in [
+            ("https://www.example.com/a", Some("example.com")),
+            ("http://localhost:8450/", Some("localhost")),
+            ("http://[::1]:80/", Some("[::1]")),
+            ("http://[::1]:3000/", Some("[::1]")),
+            ("wisp://settings", None),
+        ] {
+            assert_eq!(blocker_site(url).as_deref(), site, "{url}");
+        }
+    }
 }

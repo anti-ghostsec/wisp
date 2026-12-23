@@ -311,6 +311,15 @@ fn unlock(form: Option<&Form>) -> Answer {
             crate::to_ui(crate::ui::unlocked);
             return html(200, page("Wisp", "<p>Opening…</p>"));
         }
+        if f.has("startover") {
+            return match core().vault_start_over(None) {
+                Ok(()) => {
+                    crate::to_ui(crate::ui::unlocked);
+                    html(200, page("Wisp", "<p>Opening…</p>"))
+                }
+                Err(e) => html(200, page("Wisp", &format!("<p class=bad>{}</p>", esc(&e.to_string())))),
+            };
+        }
         match core().vault_unlock(f.get("password").unwrap_or("").to_string()) {
             Ok(()) => {
                 crate::to_ui(crate::ui::unlocked);
@@ -318,6 +327,19 @@ fn unlock(form: Option<&Form>) -> Answer {
             }
             Err(_) => return html(200, unlock_page(Some("That isn't the password."))),
         }
+    }
+    if status.as_ref().map(|s| s.damaged).unwrap_or(false) {
+        let body = format!(
+            "<p class=bad>The file that holds the key to what Wisp keeps (vault.json) is damaged.</p>\
+             <p>Your saved passwords, bookmarks and history are still here, but can't be read without it. Nothing has been \
+             changed. If you have a backup, quit Wisp, put vault.json back in <code>{}</code>, and start Wisp again.</p>\
+             <p>Until then Wisp works as if nothing were kept. Starting over sets up a new, empty vault; what's there now is \
+             kept under other names (.old-1), for if the file turns up later.</p>\
+             <form method=post>{}<button name=startover value=1>Start over</button></form>",
+            esc(&crate::host::dirs().config.to_string_lossy()),
+            secret_field()
+        );
+        return html(200, page("Wisp's vault is damaged", &body));
     }
     if status.as_ref().map(|s| s.downgraded).unwrap_or(false) {
         let body = format!(

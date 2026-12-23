@@ -2,6 +2,7 @@
 name = "wisp-windows"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 description = "Wisp for Windows: desktop Wisp's design on Chromium (CEF), with its own toolbar and menu"
 publish = false
 

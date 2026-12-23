@@ -727,9 +727,6 @@ fn is_local(host: &str) -> bool {
         || (host.split('.').count() == 4 && host.split('.').all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
 }
 
-/// The host an http(s) address belongs to, as the Passwords plugin keys
-/// logins (its `hostOf`): without "www.", or with its port for a local
-/// address. None for other addresses.
 /// Where a session value is kept: a web page's under its site (so another
 /// site's page can't read it), the plugin's own pages' as named. A page Wisp
 /// gave no key keeps nothing.
@@ -741,6 +738,9 @@ pub fn session_key(scope: Option<&PageScope>, key: &str) -> Result<String, Strin
     }
 }
 
+/// The host an http(s) address belongs to, as the Passwords plugin keys
+/// logins (its `hostOf`): without "www.", or with its port for a local
+/// address. None for other addresses.
 pub fn entry_host(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();

@@ -200,6 +200,16 @@
     }
   };
 
+  // When each login was last used (see fill.js), without the logins that no
+  // longer exist. None at all is more likely a list that couldn't be had.
+  const forgetUnused = async () => {
+    if (!all.length) return;
+    const ids = new Set(all.map((e) => String(e.id)));
+    const used = (await wisp.storage.get("used")) || {};
+    const kept = Object.fromEntries(Object.entries(used).filter(([id]) => ids.has(id)));
+    if (Object.keys(kept).length !== Object.keys(used).length) await wisp.storage.set("used", kept);
+  };
+
   const load = async () => {
     try {
       all = (await wisp.sync.list("p_")).map(toEntry).sort((a, b) => a.site.localeCompare(b.site));
@@ -209,6 +219,7 @@
         if (here && all.some((e) => e.site.replace(/^www\./, "") === here)) $("#q").value = here;
       }
       render();
+      forgetUnused();
     } catch (err) {
       status("Could not load passwords: " + err.message);
     }

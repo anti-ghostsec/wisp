@@ -62,15 +62,46 @@ async fn run(argv: &[&str], merge_errors: bool) -> Result<(bool, String), String
     Ok((p.is_successful(), out.map(|s| s.to_string()).unwrap_or_default()))
 }
 
-/// Fetches a small text file over HTTPS only.
+/// curl's words for `route` (see `plugins::native_route`): the proxy Wisp's
+/// pages go through, named outright, as curl knows only the environment's
+/// and not one set in the desktop's settings. An error if the way out can't
+/// be told: then nothing is asked, rather than from this computer's own
+/// address.
+fn curl_route(route: &str) -> Result<[&str; 2], String> {
+    match route {
+        "direct" => Ok(["--noproxy", "*"]),
+        "blocked" => Err("Wisp's proxy can't be told right now, so GitHub wasn't asked".into()),
+        proxy => Ok(["--proxy", proxy]),
+    }
+}
+
+/// Fetches a small text file over HTTPS only, the way Wisp's pages go.
+/// (GitHub answers from another of its addresses: each is asked about.)
 async fn fetch(url: &str) -> Result<String, String> {
-    let (ok, out) = run(
-        &["curl", "--proto", "=https", "--tlsv1.2", "-fsSL", "--max-filesize", "1000000", "--connect-timeout", "20", "--max-time", "60", url],
-        false,
-    )
-    .await
-    .map_err(|_| "curl isn't installed".to_string())?;
-    if ok { Ok(out) } else { Err("couldn't reach GitHub (no internet?)".into()) }
+    let mut url = url.to_string();
+    for _ in 0..5 {
+        let route = crate::plugins::native_route(&url).await;
+        let [option, value] = curl_route(&route)?;
+        // -q: no ~/.curlrc, whose proxy or no-proxy list would count too.
+        // What's fetched, then where it leads (empty unless elsewhere).
+        let argv = [
+            "curl", "-q", "--proto", "=https", "--tlsv1.2", "-fsS", "--max-filesize", "1000000", "--connect-timeout", "20", "--max-time", "60",
+            "-w", "\n%{redirect_url}", option, value, &url,
+        ];
+        let (ok, out) = run(&argv, false).await.map_err(|_| "curl isn't installed".to_string())?;
+        if !ok {
+            return Err("couldn't reach GitHub (no internet?)".into());
+        }
+        let (text, next) = out.rsplit_once('\n').unwrap_or((&out, ""));
+        if next.is_empty() {
+            return Ok(text.to_string());
+        }
+        if !next.starts_with("https://") {
+            break;
+        }
+        url = next.to_string();
+    }
+    Err("GitHub's answer led nowhere".into())
 }
 
 /// The newest build's commit.
@@ -131,6 +162,13 @@ pub async fn check() -> Result<Found, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn goes_the_way_the_pages_go() {
+        assert_eq!(curl_route("direct"), Ok(["--noproxy", "*"]));
+        assert_eq!(curl_route("socks5h://127.0.0.1:9050"), Ok(["--proxy", "socks5h://127.0.0.1:9050"]));
+        assert!(curl_route("blocked").is_err());
+    }
 
     #[test]
     fn commits() {
