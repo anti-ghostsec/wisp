@@ -95,6 +95,10 @@ pub const DEFAULT_TOR: &str = "127.0.0.1:9150";
 struct WindowsSettings {
     route: Route,
     tor_address: String,
+    /// Pages drawn by the graphics card. Its own setting, and on: the core's
+    /// `hardware_acceleration` is about desktop Wisp's renderer, off there,
+    /// and here it left every page to be drawn by the processor.
+    graphics_card: bool,
 }
 
 static WINDOWS: Mutex<Option<WindowsSettings>> = Mutex::new(None);
@@ -109,7 +113,13 @@ pub fn load_windows_settings() {
     let tor_address = j.get("tor").and_then(|v| v.as_str()).filter(|a| valid_address(a)).unwrap_or(DEFAULT_TOR).to_string();
     let route = if j.get("route").and_then(|v| v.as_str()) == Some("tor") { Route::Tor(tor_address.clone()) } else { Route::System };
     let _ = ROUTE_AT_START.set(route.clone());
-    *WINDOWS.lock().unwrap_or_else(|e| e.into_inner()) = Some(WindowsSettings { route, tor_address });
+    let graphics_card = j.get("graphics_card").and_then(|v| v.as_bool()).unwrap_or(true);
+    *WINDOWS.lock().unwrap_or_else(|e| e.into_inner()) = Some(WindowsSettings { route, tor_address, graphics_card });
+}
+
+/// Whether the graphics card draws pages (taken at the next start).
+pub fn graphics_card() -> bool {
+    WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|w| w.graphics_card).unwrap_or(true)
 }
 
 /// The route Chromium was started with.
@@ -134,16 +144,16 @@ pub fn valid_address(a: &str) -> bool {
         && port.parse::<u16>().map(|p| p > 0).unwrap_or(false)
 }
 
-pub fn set_route(tor: bool, address: &str) -> Result<(), String> {
+pub fn set_windows_settings(tor: bool, address: &str, graphics_card: bool) -> Result<(), String> {
     if !valid_address(address) {
         return Err("The Tor address is host:port, such as 127.0.0.1:9150.".into());
     }
-    let j = json!({ "route": if tor { "tor" } else { "system" }, "tor": address });
+    let j = json!({ "route": if tor { "tor" } else { "system" }, "tor": address, "graphics_card": graphics_card });
     let tmp = windows_file().with_extension("json.new");
     std::fs::write(&tmp, serde_json::to_vec_pretty(&j).unwrap_or_default()).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, windows_file()).map_err(|e| e.to_string())?;
     let route = if tor { Route::Tor(address.to_string()) } else { Route::System };
-    *WINDOWS.lock().unwrap_or_else(|e| e.into_inner()) = Some(WindowsSettings { route, tor_address: address.to_string() });
+    *WINDOWS.lock().unwrap_or_else(|e| e.into_inner()) = Some(WindowsSettings { route, tor_address: address.to_string(), graphics_card });
     Ok(())
 }
 

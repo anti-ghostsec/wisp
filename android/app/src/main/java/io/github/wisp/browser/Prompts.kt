@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.text.InputType
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.Toast
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -112,13 +113,15 @@ class Prompts(private val activity: MainActivity, private val tab: Tab) : Prompt
         val result = GeckoResult<PromptResponse>()
         val multiple = prompt.type == PromptDelegate.FilePrompt.Type.MULTIPLE
         activity.chooseFiles(prompt.mimeTypes, multiple) { uris ->
-            result.complete(
-                when {
-                    uris.isNullOrEmpty() -> prompt.dismiss()
-                    multiple -> prompt.confirm(activity, uris.toTypedArray())
-                    else -> prompt.confirm(activity, uris[0])
-                },
-            )
+            if (uris.isNullOrEmpty()) return@chooseFiles result.complete(prompt.dismiss())
+            Uploads.copy(activity, tab.id, if (multiple) uris else uris.take(1)) { copied ->
+                copied.onSuccess { files ->
+                    result.complete(if (multiple) prompt.confirm(activity, files.toTypedArray()) else prompt.confirm(activity, files[0]))
+                }.onFailure { e ->
+                    Toast.makeText(activity, "Couldn't read the file: ${e.message}", Toast.LENGTH_LONG).show()
+                    result.complete(prompt.dismiss())
+                }
+            }
         }
         return result
     }

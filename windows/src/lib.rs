@@ -148,7 +148,7 @@ fn privacy_switches(cl: &CommandLine) {
     }
     let config = host::config_at_start();
     let flag = |k: &str, default: bool| config.get(k).and_then(|v| v.as_bool()).unwrap_or(default);
-    if !flag("hardware_acceleration", true) {
+    if !host::graphics_card() {
         on("disable-gpu");
     }
     if !flag("webgl", true) {

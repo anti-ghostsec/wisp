@@ -251,6 +251,10 @@ fn configure_rendering(cfg: &config::Config) {
         vars.push(("LIBGL_ALWAYS_SOFTWARE", "1".into()));
         vars.push(("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1".into()));
     }
+    // Streams given to the page's own video player as an HLS playlist
+    // (.m3u8), which WebKitGTK leaves out unless asked. Many sites hand them
+    // straight to any browser that says it's Safari, as Wisp does.
+    vars.push(("WEBKIT_GST_ENABLE_HLS_SUPPORT", "1".into()));
     if cfg.no_jit {
         // JavaScriptCore reads its options from JSC_* variables, and the web
         // processes inherit ours: scripts then run in the interpreter only.

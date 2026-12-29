@@ -97,9 +97,9 @@ pub fn settings(cfg: &Config) -> Settings {
         for i in 0..features.length() {
             let Some(f) = features.get(i) else { continue };
             let id = f.identifier().map(|g| g.to_string()).unwrap_or_default();
-            if ["DNSPrefetchingEnabled", "LinkPrefetchEnabled", "LinkPreconnectEarlyHintsEnabled", "SpeculationRulesPrefetchEnabled"]
-                .contains(&id.as_str())
-            {
+            // WebKitGTK names them without the "Enabled" its sources use.
+            let name = id.strip_suffix("Enabled").unwrap_or(&id);
+            if ["DNSPrefetching", "LinkPrefetch", "LinkPreconnect", "LinkPreconnectEarlyHints", "SpeculationRulesPrefetch"].contains(&name) {
                 s.set_feature_enabled(&f, false);
             }
         }

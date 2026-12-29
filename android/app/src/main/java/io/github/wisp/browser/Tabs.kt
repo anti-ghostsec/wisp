@@ -69,11 +69,13 @@ class Tab(var url: String, var title: String = "") {
         val s = _session ?: return
         _session = null
         s.close()
+        Engine.forgetUploads(id)
     }
 
     fun close() {
         _session?.close()
         _session = null
+        Engine.forgetUploads(id)
     }
 
     fun json() = JSONObject().put("id", id).put("url", url).put("title", title)

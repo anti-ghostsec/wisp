@@ -51,11 +51,17 @@ object Engine {
     lateinit var config: JSONObject
         private set
 
+    /** Deletes the copies of the files a tab's page was given (Uploads). */
+    var forgetUploads: (Long) -> Unit = {}
+        private set
+
     val started get() = ::runtime.isInitialized
 
     fun start(context: Context) {
         if (started) return
         val app = context.applicationContext
+        forgetUploads = { tab -> Uploads.forget(app, tab) }
+        Uploads.clear(app)
         val pluginDir = unpackManifests(app)
         core = Core(
             File(app.filesDir, "config").path,
@@ -89,7 +95,8 @@ object Engine {
             .queryParameterStrippingEnabled(cfg.optBoolean("strip_tracking_params", true))
             .queryParameterStrippingPrivateBrowsingEnabled(cfg.optBoolean("strip_tracking_params", true))
             .build()
-        isolated = level(app) == Level.SAFEST
+        running = level(app)
+        isolated = running == Level.SAFEST
         val settings = GeckoRuntimeSettings.Builder()
             .javaScriptEnabled(cfg.optBoolean("javascript", true) && level(app) != Level.SAFEST)
             .globalPrivacyControlEnabled(true)
@@ -151,6 +158,14 @@ object Engine {
     /** How much of the web Wisp turns off to make attacks harder. */
     enum class Level { STANDARD, SAFER, SAFEST }
 
+    /**
+     * The level the engine started with. A page's process reads whether it
+     * may use the JIT compilers once, as it starts, and Gecko uses processes
+     * again: a level chosen later is only wholly in force after a restart.
+     */
+    var running = Level.SAFER
+        private set
+
     /** Whether pages run as isolated processes: chosen as the engine starts (Safest). */
     var isolated = false
         private set
@@ -167,9 +182,16 @@ object Engine {
 
     fun setRoute(context: Context, route: Route) = prefs(context).edit().putString("route", route.name).remove("tor").apply()
 
-    /** Safer unless chosen otherwise: no JIT compilers, which most browser exploits go through. */
+    /**
+     * Safer unless chosen otherwise: no JIT compilers, which most browser
+     * exploits go through. Script-heavy sites are slow without them, so Wisp
+     * asks once which it should be (MainActivity's askLevel).
+     */
     fun level(context: Context): Level =
         prefs(context).getString("security_level", null)?.let { name -> Level.entries.find { it.name == name } } ?: Level.SAFER
+
+    /** Whether a level was ever chosen, here or when Wisp asked. */
+    fun levelChosen(context: Context) = prefs(context).contains("security_level")
 
     fun setLevel(context: Context, level: Level) = prefs(context).edit().putString("security_level", level.name).apply()
 

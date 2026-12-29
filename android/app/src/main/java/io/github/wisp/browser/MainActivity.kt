@@ -129,6 +129,7 @@ class MainActivity : Activity(), Plugins.Ui {
             if (Tabs.list.isEmpty()) openTab(home(), true) else show(Tabs.current ?: Tabs.list.last())
             startSuspendTimer()
             warnIfOld()
+            askLevel()
         }
     }
 
@@ -181,6 +182,30 @@ class MainActivity : Activity(), Plugins.Ui {
             .setTitle("This Wisp is out of date")
             .setMessage("Its browser engine (GeckoView ${org.mozilla.geckoview.BuildConfig.MOZ_APP_VERSION}) is $days days old and may lack fixes for security holes that sites can use. Get the newest one: ☰ → More → Check for updates.")
             .setPositiveButton("OK", null)
+            .show()
+    }
+
+    /**
+     * Once: fast pages or the safer engine. Safer is what Wisp uses until
+     * told otherwise, but nothing said it was why heavy sites crawl. Closing
+     * the question without an answer asks again next time.
+     */
+    private fun askLevel() {
+        if (Engine.levelChosen(this)) return
+        fun choose(level: Engine.Level) {
+            Engine.setLevel(this, level)
+            Engine.applyPrefs(this)
+            if (level != Engine.running) restartWisp(intent?.let { linkOf(it) })
+        }
+        SecureDialog(this)
+            .setTitle("Faster pages?")
+            .setMessage(
+                "Wisp runs websites' scripts without JIT compilers, because most browser exploits go through them. That makes heavy sites and web apps slow.\n\n" +
+                    "Faster turns the compilers on, as other browsers do. WebGL and WebRTC stay off unless you turn them on.\n\n" +
+                    "Wisp restarts for Faster. You can change this at any time: ☰ → Privacy & security → Security level.",
+            )
+            .setPositiveButton("Faster") { _, _ -> choose(Engine.Level.STANDARD) }
+            .setNegativeButton("Stay safer") { _, _ -> choose(Engine.Level.SAFER) }
             .show()
     }
 
@@ -253,10 +278,16 @@ class MainActivity : Activity(), Plugins.Ui {
         super.onPause()
         hiddenAt = System.currentTimeMillis()
         if (!ready) return
+        saveTabs()
+    }
+
+    /** Write down what's open (if tabs are kept) and everything unsaved, then run [after] off the UI thread. */
+    private fun saveTabs(after: () -> Unit = {}) {
         val tabs = Tabs.list.filter { isWebPage(it.url) }.map { SavedTab(it.url, it.title) }
         work.execute {
             runCatching { Engine.core.saveTabs(tabs) }
             runCatching { Engine.core.saveNow() }
+            after()
         }
     }
 
@@ -1103,18 +1134,38 @@ class MainActivity : Activity(), Plugins.Ui {
                 Engine.setLevel(this, levels[i])
                 Engine.applyPrefs(this)
                 dialog.dismiss()
-                // Pages in isolated processes (Safest) or not: only as the
-                // engine starts.
-                val safest = levels[i] == Engine.Level.SAFEST
-                val note = when {
-                    safest == Engine.isolated -> ""
-                    safest -> ". Pages are shut off from the rest of the phone once Wisp restarts"
-                    else -> ". Streaming videos play again once Wisp restarts"
+                if (levels[i] == Engine.running) {
+                    Toast.makeText(this, "Security level: ${levelName(levels[i])}", Toast.LENGTH_SHORT).show()
+                } else {
+                    offerRestart(levels[i])
                 }
-                Toast.makeText(this, "${levelName(levels[i])}: pages use it as they load or reload$note", Toast.LENGTH_LONG).show()
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun offerRestart(level: Engine.Level) {
+        val tabs = if (Engine.config.optBoolean("restore_tabs", false)) "Your tabs open again." else "Your open tabs close."
+        SecureDialog(this)
+            .setTitle("Restart Wisp?")
+            .setMessage("${levelName(level)} is only in force once Wisp restarts. Until then pages may still run at ${levelName(Engine.running)}. $tabs")
+            .setPositiveButton("Restart now") { _, _ -> restartWisp() }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    /**
+     * End Wisp, its pages' processes with it, and start it again. [link]:
+     * one another app had just handed it. Never the page that was open:
+     * Android would keep its address in the recent apps.
+     */
+    private fun restartWisp(link: String? = null) = saveTabs {
+        main.post {
+            val again = Intent.makeRestartActivityTask(android.content.ComponentName(this, MainActivity::class.java))
+            if (link != null) again.setAction(Intent.ACTION_VIEW).setData(Uri.parse(link))
+            startActivity(again)
+            Runtime.getRuntime().exit(0)
+        }
     }
 
     private fun routeName(route: Engine.Route) = when (route) {
@@ -1419,6 +1470,7 @@ class MainActivity : Activity(), Plugins.Ui {
     // ---- file pickers ----
 
     private var pickFile: ((List<Uri>?) -> Unit)? = null
+    private var pickRequest = PICK_FILES
 
     /** Choose files for a page (`<input type=file>`, a plugin's Import…). */
     fun chooseFiles(mimeTypes: Array<String>?, multiple: Boolean, done: (List<Uri>?) -> Unit) {
@@ -1435,20 +1487,30 @@ class MainActivity : Activity(), Plugins.Ui {
             if (types.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
         }
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, PICK_FILES)
-        } catch (e: ActivityNotFoundException) {
-            pickFile = null
-            done(null)
+        // Android's own file picker, or on a phone without one any app that
+        // can hand over a file.
+        for (action in listOf(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_GET_CONTENT)) {
+            // A request nobody can answer also comes back as cancelled, later:
+            // a number each, so it isn't taken for the next one's answer.
+            pickRequest = if (pickRequest == PICK_FILES) PICK_FILES + 1 else PICK_FILES
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent.setAction(action), pickRequest)
+                return
+            } catch (e: ActivityNotFoundException) {
+                continue
+            }
         }
+        pickFile = null
+        Toast.makeText(this, "No app on this phone can choose a file", Toast.LENGTH_LONG).show()
+        done(null)
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != PICK_FILES) return
+        if (requestCode != pickRequest) return
         val done = pickFile ?: return
         pickFile = null
         if (resultCode != RESULT_OK || data == null) return done(null)

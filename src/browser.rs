@@ -2435,6 +2435,7 @@ impl BrowserWindow {
                 return true;
             }
             if let Some(win) = w.upgrade() {
+                clear_menu_of_pointer(view);
                 adjust_media_menu(menu, win.shared.media_loop.take());
                 win.adjust_link_menu(menu, hit);
                 win.add_plugin_menu_items(view, menu, hit);
@@ -3009,8 +3010,9 @@ impl BrowserWindow {
         // Right-click "Open in New Tab", and links that ask for a new
         // window, open web pages as background tabs, as they do in a tab.
         let w = Rc::downgrade(self);
-        view.connect_context_menu(move |_, menu, hit| {
+        view.connect_context_menu(move |view, menu, hit| {
             if let Some(win) = w.upgrade() {
+                clear_menu_of_pointer(view);
                 adjust_media_menu(menu, win.shared.media_loop.take());
                 win.adjust_link_menu(menu, hit);
             }
@@ -4472,6 +4474,25 @@ fn is_cancellation(error: &glib::Error) -> bool {
     error.matches(webkit6::NetworkError::Cancelled)
         || error.matches(webkit6::PolicyError::FrameLoadInterruptedByPolicyChange)
 }
+
+/// Open a page's right-click menu beside the pointer, not under it.
+///
+/// On X11, GTK learns that the pointer is over a menu when it moves onto it.
+/// A menu that opens right under the pointer is never told, and takes the
+/// click on an item for one outside the menu: it closes and nothing happens.
+/// WebKit's menu is a popover inside the view, there before its items are.
+fn clear_menu_of_pointer(view: &WebView) {
+    let mut child = view.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        if let Ok(menu) = widget.downcast::<gtk::PopoverMenu>() {
+            menu.set_offset(MENU_CLEARANCE, MENU_CLEARANCE);
+        }
+    }
+}
+
+/// Enough to clear the shadow around the menu, which counts as part of it.
+const MENU_CLEARANCE: i32 = 6;
 
 /// A video's menu in plain words: "Loop" and "Fullscreen" for WebKit's
 /// "Toggle Media Loop Playback" and "Switch Video to Fullscreen" (the same

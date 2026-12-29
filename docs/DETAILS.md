@@ -98,6 +98,8 @@
 - **Background tabs wait**: a link opened in the background (middle-click,
   Ctrl+click, Open in New Tab) loads only when you first switch to it, so
   opening several videos at once doesn't load and buffer them all together.
+- **HLS streams play without a script player**: a page that hands its video
+  tag an `.m3u8` address (WebKitGTK leaves that off) works, as in Safari.
 - **Playing tabs keep playing**: WebKit pauses a page's video and music
   when its tab is hidden; a tab that's playing sound when you leave it is
   kept going, unseen, and goes back to normal when you return or a little

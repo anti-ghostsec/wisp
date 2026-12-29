@@ -73,11 +73,15 @@ security fixes reach Wisp, so move to each one.
   captive-portal and connectivity checks.
 - **Security level** (☰ → *Security level*), like Tor Browser's:
   - *Standard*: everything else works; WebGL and WebRTC as set in Settings.
-  - *Safer* (the default): no JIT compilers (most browser exploits go through
+  - *Safer* (the default; Wisp asks once whether you want *Standard* for
+    speed): no JIT compilers (most browser exploits go through
     them), so no WebAssembly either; no SharedArrayBuffer, WebGL, WebRTC or
     MathML. Heavy sites and web apps are slower.
   - *Safest*: also no JavaScript at all, only the phone's own fonts, and
-    pages in Android *isolated processes* (below), from the next start.
+    pages in Android *isolated processes* (below).
+
+  A page's process reads whether it may use the JIT compilers only as it
+  starts, so a new level needs a restart, and Wisp offers one.
 - **Site isolation** (Gecko's Fission): each site gets content processes of
   its own, so a page that takes over its process still can't read another
   site's. At *Safest* they also run as Android *isolated processes* (a

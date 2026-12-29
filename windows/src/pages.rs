@@ -206,7 +206,6 @@ const SWITCHES: &[(&str, &str, bool)] = &[
     ("restore_tabs", "Reopen tabs on start", false),
     ("persistent_profile", "Keep cookies and logins between starts (after a restart)", false),
     ("no_jit", "Safer JavaScript (slower; after a restart)", false),
-    ("hardware_acceleration", "Use the graphics card (after a restart)", true),
 ];
 
 fn settings(form: Option<&Form>) -> Answer {
@@ -222,7 +221,7 @@ fn settings(form: Option<&Form>) -> Answer {
             }
         }
         let saved = core().set_config(Json::Object(changes).to_string()).map_err(|e| e.to_string()).and_then(|_| {
-            host::set_route(f.get("route") == Some("tor"), f.get("tor").unwrap_or(host::DEFAULT_TOR).trim())
+            host::set_windows_settings(f.get("route") == Some("tor"), f.get("tor").unwrap_or(host::DEFAULT_TOR).trim(), f.has("graphics_card"))
         });
         msg = Some(saved.map(|_| "Saved.".to_string()));
         crate::to_ui(crate::ui::settings_changed);
@@ -247,6 +246,10 @@ fn settings(form: Option<&Form>) -> Answer {
             esc(label)
         ));
     }
+    body.push_str(&format!(
+        "<label><input type=checkbox name=graphics_card value=1{}> Use the graphics card (after a restart)</label>",
+        if host::graphics_card() { " checked" } else { "" }
+    ));
     body.push_str("<h2>Route (after a restart)</h2>");
     body.push_str(&format!(
         "<label><input type=radio name=route value=system{}> The computer's own (its proxy settings, if any)</label>",

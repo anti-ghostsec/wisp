@@ -40,6 +40,8 @@ use webkit6::{gio, glib, soup};
 
 /// Wisp's own fixes for how some pages behave in WebKit (page_fixes.js).
 const PAGE_FIXES: &str = include_str!("page_fixes.js");
+/// Keeps an upload's file input alive while its picker is open (page_uploads.js).
+const PAGE_UPLOADS: &str = include_str!("page_uploads.js");
 
 /// Things the plugin API needs from the browser UI.
 pub trait PluginUi {
@@ -388,6 +390,13 @@ impl PluginHost {
             UserContentInjectedFrames::AllFrames,
             UserScriptInjectionTime::Start,
             "wisp-page-fixes",
+            &[],
+            &[],
+        ));
+        self.ucm.add_script(&UserScript::new(
+            PAGE_UPLOADS,
+            UserContentInjectedFrames::AllFrames,
+            UserScriptInjectionTime::Start,
             &[],
             &[],
         ));

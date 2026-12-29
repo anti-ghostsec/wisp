@@ -9,10 +9,10 @@ use crate::pages::{encode, esc};
 use cef::*;
 use serde_json::{Value as Json, json};
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::os::raw::c_int;
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -126,6 +126,10 @@ fn plugin_command(c: PluginCommand) -> i32 {
 static INSECURE_OK: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 /// http:// addresses Wisp opened as https:// instead.
 static UPGRADED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// Forms on their way to an http:// address, and the https:// one each goes
+/// to instead: decided on the UI thread (the settings are there), taken up
+/// where requests are handled.
+static FORMS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 
 struct Download {
     id: u32,
@@ -740,7 +744,7 @@ pub fn command(cmd: i32, tab: i32) {
         }
         OPT_TOR => {
             let (tor, address) = host::chosen_route();
-            let _ = host::set_route(!tor, &address);
+            let _ = host::set_windows_settings(!tor, &address, host::graphics_card());
         }
         c if (OPT_FIRST..OPT_FIRST + OPTIONS.len() as i32).contains(&c) => {
             let (key, _, default) = OPTIONS[(c - OPT_FIRST) as usize];
@@ -822,6 +826,19 @@ pub fn allow_insecure(url: &str) {
     let host = host_of(url);
     let mut set = INSECURE_OK.lock().unwrap_or_else(|e| e.into_inner());
     set.get_or_insert_with(HashSet::new).insert(host);
+}
+
+/// The https:// address to open instead of an http:// one, if only secure
+/// connections are allowed; remembered, to offer the http:// one if it fails.
+fn secure_address(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("http://")?;
+    let host = host_of(url);
+    if !config_flag("https_only", true) || is_local(&host) || host.ends_with(".onion") || insecure_allowed(&host) {
+        return None;
+    }
+    let secure = format!("https://{rest}");
+    UPGRADED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(secure.clone());
+    Some(secure)
 }
 
 fn insecure_allowed(host: &str) -> bool {
@@ -1474,6 +1491,15 @@ wrap_resource_request_handler! {
             let Some(r) = request else { return ReturnValue::CONTINUE };
             let url = s(&r.url());
             let page = frame.map(|f| s(&f.url())).filter(|u| !u.is_empty()).unwrap_or_else(|| s(&r.first_party_for_cookies()));
+            // A form sent to an http:// address goes to the https:// one, with
+            // what's in it.
+            if r.resource_type() == ResourceType::MAIN_FRAME
+                && s(&r.method()) != "GET"
+                && let Some(secure) = FORMS.lock().unwrap_or_else(|e| e.into_inner()).remove(&url)
+            {
+                r.set_url(Some(&cs(&secure)));
+                return ReturnValue::CONTINUE;
+            }
             if crate::plugins::blocked(&url, &page, r.resource_type()) {
                 ReturnValue::CANCEL
             } else {
@@ -1500,12 +1526,16 @@ wrap_request_handler! {
                 later(move || frame.load_url(Some(&cs(&format!("data:text/html;charset=utf-8,{}", encode(html))))));
                 return 1;
             }
-            let mut target = None;
-            if url.starts_with("http://") && config_flag("https_only", true) && !is_local(&host) && !host.ends_with(".onion") && !insecure_allowed(&host) {
-                let secure = format!("https://{}", &url["http://".len()..]);
-                UPGRADED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(secure.clone());
-                target = Some(secure);
+            // A form being sent isn't started over: that would send it without
+            // what's in it (uploads arrived empty). One to an http:// address is
+            // moved to the https:// one where requests are handled.
+            if s(&r.method()) != "GET" {
+                if let Some(secure) = secure_address(&url) {
+                    FORMS.lock().unwrap_or_else(|e| e.into_inner()).insert(url, secure);
+                }
+                return 0;
             }
+            let mut target = secure_address(&url);
             if config_flag("strip_tracking_params", true) {
                 let from = target.clone().unwrap_or_else(|| url.clone());
                 if let Some(clean) = wisp_ffi::strip_tracking(from) {
