@@ -307,8 +307,7 @@ object Engine {
     private fun unpackManifests(app: Context): File {
         val dir = File(app.filesDir, "plugins")
         dir.deleteRecursively()
-        // "adblock+2" and the like are more of a plugin's blocking rules, no plugin of their own.
-        for (id in app.assets.list("extensions").orEmpty().filter { '+' !in it }) {
+        for (id in app.assets.list("extensions").orEmpty()) {
             val target = File(dir, id).apply { mkdirs() }
             app.assets.open("extensions/$id/plugin.json").use { input ->
                 File(target, "plugin.json").outputStream().use { input.copyTo(it) }
@@ -319,8 +318,9 @@ object Engine {
 
     /**
      * Install (or update) each plugin's extension and turn it on or off.
-     * A plugin with more blocking rules than Gecko takes from one extension
-     * (30,000) has the rest in extensions of their own, "<id>+2" and so on.
+     * Gecko keeps extensions from one version of Wisp to the next: those no
+     * longer in it go first (the ad blocker's rules used to be spread over
+     * several, and checking them all made every page slow).
      */
     fun installExtensions(context: Context, onReady: () -> Unit) {
         // One at a time: GeckoView takes one built-in install at a time.
@@ -329,16 +329,35 @@ object Engine {
             val dir = dirs.removeFirstOrNull() ?: return onReady()
             installOne(dir) { next() }
         }
-        next()
+        uninstallOthers(dirs.map(::extensionId).toSet()) { next() }
     }
 
-    private fun installOne(dir: String, done: () -> Unit) {
+    private fun extensionId(id: String) = "$id@plugins.wisp"
+
+    /** Wisp's own extensions, all but [keep], are taken out. */
+    private fun uninstallOthers(keep: Set<String>, done: () -> Unit) {
         val controller = runtime.webExtensionController
-        val id = dir.substringBefore('+')
-        val part = dir != id
+        controller.list().accept({ installed ->
+            val old = ArrayDeque(installed.orEmpty().filter { it.id.endsWith(extensionId("")) && it.id !in keep })
+            fun next() {
+                val ext = old.removeFirstOrNull() ?: return done()
+                controller.uninstall(ext).accept({ next() }, { e ->
+                    Log.e(TAG, "extension ${ext.id} not taken out: $e")
+                    next()
+                })
+            }
+            next()
+        }, { e ->
+            Log.e(TAG, "extensions not listed: $e")
+            done()
+        })
+    }
+
+    private fun installOne(id: String, done: () -> Unit) {
+        val controller = runtime.webExtensionController
         val info = plugins.find { it.id == id }
-        val extId = "${dir.replace('+', '-')}@plugins.wisp"
-        controller.ensureBuiltIn("resource://android/assets/extensions/$dir/", extId)
+        val extId = extensionId(id)
+        controller.ensureBuiltIn("resource://android/assets/extensions/$id/", extId)
             .then { ext ->
                 if (ext == null || ext.metaData.allowedInPrivateBrowsing) GeckoResult.fromValue(ext)
                 else controller.setAllowedInPrivateBrowsing(ext, true)
@@ -346,7 +365,7 @@ object Engine {
             // Manifest V3 asks for access to sites separately: the
             // plugins' scripts run on every site, as on desktop.
             .then { ext ->
-                if (ext == null || part || ext.metaData.grantedOptionalOrigins.contains("<all_urls>")) GeckoResult.fromValue(ext)
+                if (ext == null || ext.metaData.grantedOptionalOrigins.contains("<all_urls>")) GeckoResult.fromValue(ext)
                 else controller.addOptionalPermissions(extId, arrayOf(), arrayOf("<all_urls>"), arrayOf())
             }
             .then { ext ->
@@ -358,17 +377,15 @@ object Engine {
                 }
             }
             .accept({ ext ->
-                if (!part) {
-                    if (ext != null && info?.enabled == true) {
-                        extensions[id] = ext
-                        Plugins.attach(id, ext)
-                    } else {
-                        extensions.remove(id)
-                    }
+                if (ext != null && info?.enabled == true) {
+                    extensions[id] = ext
+                    Plugins.attach(id, ext)
+                } else {
+                    extensions.remove(id)
                 }
                 done()
             }, { e ->
-                Log.e(TAG, "extension $dir: $e")
+                Log.e(TAG, "extension $id: $e")
                 done()
             })
     }

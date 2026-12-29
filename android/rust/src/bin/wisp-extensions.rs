@@ -21,7 +21,7 @@ use wisp_core::config::Config;
 use wisp_core::plugins::{self, Plugin, RunAt, World};
 
 /// Gecko's limit on one extension's static rules (GUARANTEED_MINIMUM_STATIC_RULES).
-const RULES_PER_FILE: usize = 30_000;
+const MAX_RULES: usize = 30_000;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -60,37 +60,51 @@ fn main() {
         let dir = out.join(&m.id);
         copy_dir(&p.dir, &dir).expect("cannot copy the plugin");
         let rules = build_rules(p, lists.get(&m.id).map(Vec::as_slice).unwrap_or_default());
-        // Gecko takes up to 30,000 static rules from one extension: the
-        // first lot go with the plugin, the rest into extensions of their
-        // own ("<id>+2", ...), which the app turns on and off with it.
-        let mut chunks = rules.chunks(RULES_PER_FILE);
+        assert!(rules.len() <= MAX_RULES, "{}: {} rules, more than Gecko takes from an extension", m.id, rules.len());
         let mut resources = Vec::new();
-        if let Some(first) = chunks.next() {
-            fs::write(dir.join("dnr.json"), Json::from(first.to_vec()).to_string()).expect("cannot write rules");
+        if !rules.is_empty() {
+            fs::write(dir.join("dnr.json"), Json::from(rules.clone()).to_string()).expect("cannot write rules");
             resources.push(json!({ "id": "rules", "enabled": true, "path": "dnr.json" }));
-        }
-        for (i, chunk) in chunks.enumerate() {
-            let part = out.join(format!("{}+{}", m.id, i + 2));
-            fs::create_dir_all(&part).expect("cannot create a rules extension");
-            fs::write(part.join("dnr.json"), Json::from(chunk.to_vec()).to_string()).expect("cannot write rules");
-            let manifest = json!({
-                "manifest_version": 3,
-                "name": format!("{} (rules {})", m.name, i + 2),
-                "version": "1.0",
-                "browser_specific_settings": { "gecko": { "id": format!("{}-{}@plugins.wisp", m.id, i + 2) } },
-                "permissions": ["declarativeNetRequest"],
-                "declarative_net_request": { "rule_resources": [{ "id": "rules", "enabled": true, "path": "dnr.json" }] },
-            });
-            fs::write(part.join("manifest.json"), serde_json::to_string_pretty(&manifest).unwrap()).expect("cannot write manifest.json");
         }
         fs::write(dir.join("wisp-api.js"), api_shim(p)).expect("cannot write the API");
         add_page_scripts(p, &dir);
-        let manifest = manifest(p, &resources);
+        let mut manifest = manifest(p, &resources);
+        // Gecko keeps what it has read of an extension (its rules too) until
+        // the version changes: so one of its own for each content.
+        let version = manifest["version"].as_str().unwrap_or("1.0");
+        let short: Vec<&str> = version.split('.').filter(|n| !n.is_empty()).take(2).collect();
+        manifest["version"] = json!(format!("{}.{}", short.join("."), content_number(&dir, &manifest)));
         fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(&manifest).unwrap()).expect("cannot write manifest.json");
         println!("wisp-extensions: {} ({} blocking rules)", m.id, rules.len());
         made += 1;
     }
     println!("wisp-extensions: {made} extensions in {}", out.display());
+}
+
+/// A number for all of an extension's files (as a version's part: up to nine digits).
+fn content_number(dir: &Path, manifest: &Json) -> u64 {
+    fn files(dir: &Path, found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).expect("cannot read an extension").flatten() {
+            let path = entry.path();
+            if path.is_dir() { files(&path, found) } else { found.push(path) }
+        }
+    }
+    let mut found = Vec::new();
+    files(dir, &mut found);
+    found.sort();
+    // FNV-1a: the same on every computer.
+    let mut n: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut add = |bytes: &[u8]| {
+        for b in bytes {
+            n = (n ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
+        }
+    };
+    add(manifest.to_string().as_bytes());
+    for path in found {
+        add(path.strip_prefix(dir).unwrap_or(&path).to_string_lossy().as_bytes());
+        add(&fs::read(&path).expect("cannot read an extension"));
+    }
+    n % 999_999_999 + 1
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -127,7 +141,7 @@ fn build_rules(p: &Plugin, lists: &[PathBuf]) -> Vec<Json> {
         println!("wisp-extensions: {}: {} rules, {} left out", file.display(), c.rules.len(), c.skipped);
         rules.extend(c.rules);
     }
-    rules
+    adblock::compact_dnr(rules, 1)
 }
 
 /// The id GeckoView knows plugin `id` by.

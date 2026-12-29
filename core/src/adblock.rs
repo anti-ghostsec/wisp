@@ -10,6 +10,7 @@
 //! `convert_dnr` turns the same lists into declarativeNetRequest rules.
 
 use serde_json::{Value as Json, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// WebKit refuses lists above ~150k rules; stay well below.
 const MAX_RULES: usize = 120_000;
@@ -375,6 +376,168 @@ impl LowerUnless for str {
     }
 }
 
+/// How many patterns go into one regex: more share more of their start, but
+/// an engine refuses a regex past some size.
+const PATTERNS_PER_REGEX: usize = 500;
+
+/// The same rules in far fewer. Gecko checks every rule against every
+/// request, one after the other, in JavaScript, on the browser's main
+/// thread: the lists' 118,000 took 60 ms a request on a fast desktop. But a
+/// rule's `requestDomains` are looked up in a set however many there are,
+/// and a regex tries patterns that start alike together. So rules alike but
+/// for their pattern become one with all the hosts (`||host^`), and a few
+/// with the other patterns as a regex. Each request is still answered the
+/// same. Ids start at `first_id`.
+pub fn compact_dnr(rules: Vec<Json>, first_id: u64) -> Vec<Json> {
+    #[derive(Default)]
+    struct Alike {
+        rule: Json,
+        hosts: BTreeSet<String>,
+        /// Anchored to a host's start (`||`), and the others.
+        patterns: [BTreeSet<String>; 2],
+    }
+    let mut groups: BTreeMap<String, Alike> = BTreeMap::new();
+    let mut out = Vec::new();
+    for mut rule in rules {
+        let original = rule.clone();
+        let Some(o) = rule.as_object_mut() else { continue };
+        o.remove("id");
+        let Some(c) = o.get_mut("condition").and_then(Json::as_object_mut) else { continue };
+        let filter = c.remove("urlFilter").and_then(|f| f.as_str().map(str::to_string));
+        let domains = c.remove("requestDomains");
+        if c.contains_key("regexFilter") || (filter.is_some() && domains.is_some()) || (filter.is_none() && domains.is_none()) {
+            out.push(original);
+            continue;
+        }
+        let host = filter.as_deref().and_then(only_host).map(str::to_string);
+        if host.is_some() {
+            // A host has no upper and lower case.
+            c.remove("isUrlFilterCaseSensitive");
+        }
+        let group = groups.entry(rule.to_string()).or_insert_with(|| Alike { rule, ..Alike::default() });
+        match (host, filter) {
+            (Some(h), _) => _ = group.hosts.insert(h),
+            (None, Some(f)) => _ = group.patterns[usize::from(!f.starts_with("||"))].insert(f),
+            (None, None) => group.hosts.extend(domains.iter().flat_map(|d| d.as_array()).flatten().filter_map(|d| d.as_str().map(str::to_string))),
+        }
+    }
+    for g in groups.into_values() {
+        if !g.hosts.is_empty() {
+            let mut rule = g.rule.clone();
+            rule["condition"]["requestDomains"] = json!(g.hosts);
+            out.push(rule);
+        }
+        for patterns in g.patterns {
+            let patterns: Vec<String> = patterns.into_iter().collect();
+            for some in patterns.chunks(PATTERNS_PER_REGEX) {
+                let mut rule = g.rule.clone();
+                match some {
+                    [one] => rule["condition"]["urlFilter"] = json!(one),
+                    _ => rule["condition"]["regexFilter"] = json!(patterns_to_regex(some)),
+                }
+                out.push(rule);
+            }
+        }
+    }
+    for (i, rule) in out.iter_mut().enumerate() {
+        rule["id"] = json!(first_id + i as u64);
+    }
+    out
+}
+
+/// The host of a pattern that's nothing else (`||host^`). Gecko throws out
+/// a rule, all its hosts with it, for one that's not as it would write it:
+/// any it might not (numbers that aren't a whole IP address, punycode) stay
+/// patterns.
+fn only_host(pattern: &str) -> Option<&str> {
+    let host = pattern.strip_prefix("||")?.strip_suffix('^')?;
+    let label = |l: &str| {
+        (1..=63).contains(&l.len()) && !l.starts_with("xn--") && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    let named = host.rsplit('.').next().is_some_and(|l| l.starts_with(|c: char| c.is_ascii_lowercase()));
+    let address = host.parse::<std::net::Ipv4Addr>().is_ok();
+    (host.len() <= 253 && host.split('.').all(label) && (named || address)).then_some(host)
+}
+
+/// `urlFilter` patterns, all of them `||` or none, as one regex.
+fn patterns_to_regex(patterns: &[String]) -> String {
+    /// What can come next, and whether a pattern ends here.
+    #[derive(Default)]
+    struct Next {
+        end: bool,
+        then: BTreeMap<String, Next>,
+    }
+    impl Next {
+        fn write(&self, out: &mut String) {
+            // Whatever follows a pattern's end matches already.
+            if self.end || self.then.is_empty() {
+                return;
+            }
+            let several = self.then.len() > 1;
+            if several {
+                out.push_str("(?:");
+            }
+            for (i, (piece, next)) in self.then.iter().enumerate() {
+                if i > 0 {
+                    out.push('|');
+                }
+                out.push_str(piece);
+                next.write(out);
+            }
+            if several {
+                out.push(')');
+            }
+        }
+    }
+    let mut first = Next::default();
+    for pattern in patterns {
+        let mut at = &mut first;
+        for piece in pattern_pieces(pattern) {
+            at = at.then.entry(piece).or_default();
+        }
+        at.end = true;
+    }
+    // Where a host, or a part of it, starts.
+    let mut out = String::from(if patterns[0].starts_with("||") { "^[a-z]+://(?:[^/]*[.@])?" } else { "" });
+    first.write(&mut out);
+    out
+}
+
+/// A `urlFilter` pattern (without its `||`), piece by piece as regexes.
+fn pattern_pieces(pattern: &str) -> Vec<String> {
+    let mut rest = pattern.strip_prefix("||").unwrap_or(pattern);
+    let mut pieces = Vec::new();
+    if let Some(r) = rest.strip_prefix('|') {
+        rest = r;
+        if !rest.starts_with('*') {
+            pieces.push("^".to_string());
+        }
+    }
+    let mut end = false;
+    if let Some(r) = rest.strip_suffix('|') {
+        rest = r;
+        end = !rest.ends_with('*');
+    }
+    // At either end `*` says nothing.
+    let rest = rest.trim_matches('*');
+    let last = rest.len().saturating_sub(1);
+    for (i, c) in rest.char_indices() {
+        match c {
+            '*' if pieces.last().is_some_and(|p| p == ".*") => {}
+            '*' => pieces.push(".*".to_string()),
+            // A separator, or the address's end.
+            '^' if i == last => pieces.push("(?:[^A-Za-z0-9_.%-]|$)".to_string()),
+            '^' => pieces.push("[^A-Za-z0-9_.%-]".to_string()),
+            c if c.is_ascii_alphanumeric() || "/_-&=:;,%~!@#'\"<> ".contains(c) => pieces.push(c.to_string()),
+            c => pieces.push(format!("\\{c}")),
+        }
+    }
+    if end {
+        pieces.push("$".to_string());
+    }
+    pieces
+}
+
 /// WebKit content-blocker rules (a plugin's own `blocklists`) as DNR rules:
 /// `||host^`-style patterns become `requestDomains`, other patterns a
 /// `regexFilter`. Only "block" rules carry over.
@@ -468,6 +631,33 @@ mod tests {
         assert_eq!(c.rules, 2);
         assert_eq!(rules[0]["action"]["type"], "block");
         assert_eq!(rules[1]["action"]["type"], "ignore-previous-rules");
+    }
+
+    #[test]
+    fn dnr_rules_merge() {
+        let text = "||ads.com^\n||b.net^\n||9.9.9.9^\n||1.2.3^\n||xn--a.com^\n||b.net^$script\n||c.org/ad^\n||c.org/ad^x\n||c.org/b*.js|\n@@||ads.com^$domain=x.com\n";
+        let rules = compact_dnr(convert_dnr(text, 1).rules, 1);
+        let ids: Vec<u64> = rules.iter().filter_map(|r| r["id"].as_u64()).collect();
+        assert_eq!(ids, (1..=rules.len() as u64).collect::<Vec<_>>());
+        assert_eq!(rules.len(), 4, "{rules:?}");
+        let all = rules.iter().find(|r| r["condition"]["requestDomains"].as_array().is_some_and(|d| d.len() > 1)).unwrap();
+        // Hosts Gecko might write otherwise would cost the rule: patterns.
+        assert_eq!(all["condition"]["requestDomains"], json!(["9.9.9.9", "ads.com", "b.net"]));
+        let patterns = rules.iter().find_map(|r| r["condition"]["regexFilter"].as_str()).unwrap();
+        let re = regex::RegexBuilder::new(patterns).case_insensitive(true).build().unwrap();
+        for yes in ["https://c.org/ad", "https://www.c.org/AD/x", "https://c.org/ad?x", "http://c.org/b1.js", "https://xn--a.com/", "https://u@c.org:80/ad", "https://1.2.3/"] {
+            assert_eq!(re.is_match(yes), yes != "https://u@c.org:80/ad", "{yes}");
+        }
+        for no in ["https://c.org/adx", "https://notc.org/ad", "https://c.org/b1.jsx", "https://d.com/c.org/ad", "https://1.2.3.4/"] {
+            assert!(!re.is_match(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn dnr_patterns_as_regexes() {
+        let re = |p: &[&str]| patterns_to_regex(&p.iter().map(|p| p.to_string()).collect::<Vec<_>>());
+        assert_eq!(re(&["/ads/a.", "/ads/b", "/ads/bcd"]), "/ads/(?:a\\.|b)");
+        assert_eq!(re(&["|https://a*", "*x**y|"]), "(?:^https://a|x.*y$)");
     }
 
     #[test]

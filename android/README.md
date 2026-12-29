@@ -61,9 +61,11 @@ security fixes reach Wisp, so move to each one.
   Cloudflare's "are you human" checks, which sites can't work without. Safe
   Browsing (which asks Google about pages) is off.
 - **Ad & tracker blocking**: EasyList, EasyPrivacy and uBlock's badware list,
-  about 110k rules, as declarativeNetRequest rules Gecko runs natively. Gecko
-  takes 30,000 rules from one extension, so the plugin's rules are spread over
-  `adblock` and `adblock+2`... `adblock+4`, turned on and off together. The lists
+  about 120k rules, as declarativeNetRequest rules. Gecko checks each request
+  against every rule in turn, in JavaScript on its main thread, so they're
+  merged into about 1,200 that answer the same (`compact_dnr` in
+  `core/src/adblock.rs`: hosts in one rule's list, other patterns in regexes);
+  unmerged, every page crawled. The lists
   are fetched when the app is built (kept for 4 days in `android/build/lists`):
   they're as fresh as the build.
 - **Off**: WebGL, WebRTC (also no IP leak through it), WebGPU, asm.js,
