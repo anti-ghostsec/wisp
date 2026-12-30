@@ -81,6 +81,30 @@ fn is_local_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
+/// This computer or the local network, as `PRIVATE_HOST_PATTERNS` has it, for
+/// engines that ask Wisp about each request; also names with a dot at the
+/// end, and IPv4 addresses written as IPv6 ones.
+fn is_private_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let ip = ip.to_canonical();
+        return is_local_ip(ip) || ip.is_unspecified();
+    }
+    host == "localhost" || [".localhost", ".local"].iter().any(|s| host.ends_with(s))
+}
+
+/// Whether something a page loads from `url` (a picture, a frame, a request
+/// from a script; never the page itself, which the address bar may open) is
+/// refused, as `own_filter` refuses it: it's on this computer or the local
+/// network, and what asks isn't. `initiator` is the origin that asks, as the
+/// engine knows it; if it has none to tell (a sandboxed frame's is "null"),
+/// `page`, the address of the page it's all in, decides.
+pub fn blocks_local_request(url: &str, initiator: &str, page: &str) -> bool {
+    let private = |u: &str| scheme_and_host(u).is_some_and(|(_, host)| is_private_host(host));
+    let is_web = |u: &str| u.starts_with("https://") || u.starts_with("http://");
+    private(url) && !private(if is_web(initiator) { initiator } else { page })
+}
+
 /// The start of a rule's pattern: http:// (or ws://, `{}`), with or
 /// without `user@`.
 const HTTP: &str = "^{}://([^/@]*@)?";
@@ -409,6 +433,42 @@ mod tests {
         // No "or" in WebKit's patterns.
         for r in &blocks {
             assert!(!r["trigger"]["url-filter"].as_str().unwrap().contains('|'));
+        }
+    }
+
+    #[test]
+    fn requests_to_the_local_network_are_refused_to_the_internet() {
+        let site = "https://example.com";
+        for url in ["http://localhost:8080/x", "http://LOCALHOST./", "http://a.localhost/", "ws://127.0.0.1:9222/", "http://127.9.9.9/",
+                    "http://0.0.0.0:631/", "http://10.1.2.3/", "http://192.168.1.1/a", "http://172.16.0.1/", "http://172.31.0.1/",
+                    "http://169.254.169.254/", "http://[::1]:80/", "http://[::]/", "http://[fd12:3456::1]/", "http://[fe80::1]/",
+                    "http://[::ffff:7f00:1]/", "http://[::ffff:c0a8:101]/", "https://printer.local/", "https://u:p@printer.local./"] {
+            assert!(blocks_local_request(url, site, "https://example.com/p"), "{url}");
+            // From a frame that hides where it's from, in that page.
+            assert!(blocks_local_request(url, "null", "https://example.com/p"), "{url}");
+            assert!(blocks_local_request(url, "", ""), "{url}");
+            // A page that's local itself may.
+            assert!(!blocks_local_request(url, "http://192.168.1.1", "http://192.168.1.1/"), "{url}");
+            assert!(!blocks_local_request(url, "null", "http://localhost:3000/"), "{url}");
+            // A site framed in a local page is still a site.
+            assert!(blocks_local_request(url, site, "http://localhost:3000/"), "{url}");
+        }
+        for url in ["https://example.org/", "http://127.0.0.1.example.com/", "http://127.0.0.1:80@example.com/", "http://abc.onion/",
+                    "https://172.32.0.1/", "https://localhost.example.com/", "https://[2001:db8::1]/", "https://notlocal/", "data:text/plain,x"] {
+            assert!(!blocks_local_request(url, site, "https://example.com/"), "{url}");
+        }
+    }
+
+    /// The filter for WebKit and `blocks_local_request` agree.
+    #[test]
+    fn both_ways_of_refusing_agree() {
+        let patterns: Vec<regex::Regex> =
+            PRIVATE_HOST_PATTERNS.iter().map(|p| regex::Regex::new(&format!("^http://{p}{HOST_END}")).unwrap()).collect();
+        for host in ["localhost", "a.localhost", "printer.local", "127.0.0.1", "0.0.0.0", "10.0.0.1", "192.168.0.1", "169.254.0.1",
+                     "172.16.0.1", "172.29.0.1", "172.31.0.1", "[::1]", "[::]", "[fc00::1]", "[fdff::1]", "[fe80::1]", "[febf::1]",
+                     "example.com", "9.0.0.1", "172.15.0.1", "172.32.0.1", "192.167.0.1", "[2001:db8::1]", "[fec0::1]", "a.test", "a.onion"] {
+            let url = format!("http://{host}/");
+            assert_eq!(patterns.iter().any(|p| p.is_match(&url)), blocks_local_request(&url, "https://example.com", ""), "{url}");
         }
     }
 

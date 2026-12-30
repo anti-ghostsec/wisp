@@ -16,6 +16,8 @@ import org.mozilla.geckoview.WebRequest
 import uniffi.wisp_ffi.Core
 import uniffi.wisp_ffi.Host
 import uniffi.wisp_ffi.PluginInfo
+import uniffi.wisp_ffi.RouteGate
+import uniffi.wisp_ffi.RouteState
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -133,8 +135,77 @@ object Engine {
     private var firstPrefs: GeckoResult<Map<String, Boolean>>? = null
 
     /**
-     * Run [then] on the UI thread once the first settings are in force:
-     * no extension or page loads before the route is set.
+     * Whether pages may load: only while Gecko has the route's settings
+     * ([ROUTE_PREFS]) as Wisp asked for them, read back from it. One it
+     * refused leaves the gate shut, so no page goes around the route.
+     */
+    private val gate by lazy { RouteGate() }
+    /** What waits for the route: told whether it's set, once that's known. */
+    private val routeAsked = mutableListOf<(Boolean) -> Unit>()
+    /** What waits until the route is set, through failures too. */
+    private val routeWaiting = mutableListOf<() -> Unit>()
+    /** Told each time it's known whether the route is set. On the UI thread. */
+    var onRoute: ((Boolean) -> Unit)? = null
+
+    val routeOpen get() = gate.state() == RouteState.OPEN
+    val routeFailed get() = gate.state() == RouteState.FAILED
+
+    /** The route is changing: nothing loads until the new one is set. */
+    fun shutRoute() = gate.shut()
+
+    /** Whether the route is set, once Gecko has answered. On the UI thread. */
+    fun askRoute(then: (Boolean) -> Unit) = when (gate.state()) {
+        RouteState.OPEN -> then(true)
+        RouteState.FAILED -> then(false)
+        RouteState.WAITING -> { routeAsked += then }
+    }
+
+    /** Run [then] once the route is set, however long that takes. On the UI thread. */
+    fun whenRouted(then: () -> Unit) {
+        if (routeOpen) then() else routeWaiting += then
+    }
+
+    private class NotRouted : java.io.IOException("the route's settings aren't in place, so Wisp loads nothing")
+
+    /** [load], only along the route. */
+    private fun <T> routed(load: () -> GeckoResult<T>): GeckoResult<T> {
+        if (routeOpen) return load()
+        val asked = GeckoResult<Boolean>()
+        askRoute { asked.complete(it) }
+        return asked.then { ok -> if (ok == true) load() else GeckoResult.fromException(NotRouted()) }
+    }
+
+    /** The settings of [ROUTE_PREFS] as Gecko has them now, against those asked for. */
+    private fun settleRoute(turn: ULong, now: Map<String, String>?) {
+        val wrong = gate.settle(turn, now)
+        if (wrong.isNotEmpty()) Log.e(TAG, "route not set: $wrong")
+        // Waiting still: a newer route is on its way.
+        if (gate.state() == RouteState.WAITING) return
+        val open = routeOpen
+        val asked = routeAsked.toList()
+        routeAsked.clear()
+        // First: tabs stop (or the message goes) before anything is told.
+        onRoute?.invoke(open)
+        asked.forEach { it(open) }
+        if (!open) return
+        val waiting = routeWaiting.toList()
+        routeWaiting.clear()
+        waiting.forEach { it() }
+    }
+
+    /** The settings that make the route: no page loads until Gecko has every one. */
+    private val ROUTE_PREFS = setOf(
+        "network.proxy.type", "network.proxy.socks", "network.proxy.socks_port", "network.proxy.socks_version",
+        "network.proxy.socks_remote_dns", "network.proxy.socks5_remote_dns", "network.proxy.failover_direct",
+        "network.proxy.allow_hijacking_localhost", "network.proxy.no_proxies_on", "network.trr.mode",
+        // WebRTC finds its own way out, past a proxy.
+        "media.peerconnection.enabled",
+    )
+
+    /**
+     * Run [then] on the UI thread once Gecko has answered about the first
+     * settings: no extension or page loads before the route is set. (If it
+     * refused the route's, Wisp opens, but its pages stay shut: [gate].)
      */
     fun afterPrefs(then: () -> Unit) {
         val first = firstPrefs ?: return then()
@@ -292,8 +363,9 @@ object Engine {
             b("network.proxy.socks_remote_dns", true),
             // Its newer name: names are looked up through Tor, never here.
             b("network.proxy.socks5_remote_dns", true),
-            // Tor not there: fail, never go around it.
-            b("network.proxy.failover_direct", !tor),
+            // The proxy not there (Tor, or the one the phone is set to use):
+            // fail, never go around it. Without a proxy it changes nothing.
+            b("network.proxy.failover_direct", false),
             i("network.trr.mode", if (tor) 5 else 0),
             s("intl.accept_languages", languages),
             i("privacy.spoof_english", if (tor) 2 else 0),
@@ -307,11 +379,22 @@ object Engine {
             s("network.proxy.no_proxies_on", ""),
         )
         runtime.settings.setJavaScriptEnabled(javascript(context))
-        return GeckoPreferenceController.setGeckoPrefs(prefs).map { result ->
+        val wanted = prefs.filter { it.pref in ROUTE_PREFS }.associate { it.pref to it.value.toString() }
+        val turn = gate.begin(wanted)
+        val done = GeckoResult<Map<String, Boolean>>()
+        GeckoPreferenceController.setGeckoPrefs(prefs).then { result ->
             val failed = result?.filterValues { !it }?.keys.orEmpty()
             if (failed.isNotEmpty()) Log.w(TAG, "prefs not set: $failed")
-            result
-        }
+            GeckoPreferenceController.getGeckoPrefs(wanted.keys.toList()).map { now ->
+                // (An empty text may come back as none.)
+                val read = now.orEmpty().filter { it.pref !in failed }.associate { it.pref to (it.value?.toString() ?: "") }
+                main.post { settleRoute(turn, read); done.complete(result) }
+            }
+        }.accept({}, { e ->
+            Log.e(TAG, "prefs not set: $e")
+            main.post { settleRoute(turn, null); done.completeExceptionally(e ?: NotRouted()) }
+        })
+        return done
     }
 
     /** The phone's languages, in its order, as Accept-Language lists them. */
@@ -441,7 +524,7 @@ object Engine {
             header("User-Agent", "wisp")
             cacheMode(WebRequest.CACHE_MODE_NO_STORE)
         }.build()
-        return web.fetch(request, GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS or GeckoWebExecutor.FETCH_FLAGS_PRIVATE)
+        return routed { web.fetch(request, GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS or GeckoWebExecutor.FETCH_FLAGS_PRIVATE) }
     }
 
     /**
@@ -453,7 +536,7 @@ object Engine {
         val request = WebRequest.Builder(url).apply {
             if (referrer.startsWith("https://") || referrer.startsWith("http://")) referrer(referrer)
         }.build()
-        return web.fetch(request, if (private) GeckoWebExecutor.FETCH_FLAGS_PRIVATE else 0)
+        return routed { web.fetch(request, if (private) GeckoWebExecutor.FETCH_FLAGS_PRIVATE else 0) }
     }
 
     private fun fetch(id: ULong, method: String, url: String, body: String?) {
@@ -476,7 +559,7 @@ object Engine {
                 // service must answer from its own address).
                 val flags = GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS or GeckoWebExecutor.FETCH_FLAGS_PRIVATE or
                     GeckoWebExecutor.FETCH_FLAGS_NO_REDIRECTS
-                web.fetch(request, flags).accept({ response ->
+                routed { web.fetch(request, flags) }.accept({ response ->
                     if (response == null) return@accept done(0, ByteArray(0), "no response")
                     io.execute {
                         try {

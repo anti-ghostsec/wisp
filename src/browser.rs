@@ -926,6 +926,7 @@ pub struct Tab {
     uri: RefCell<String>,
     title: RefCell<String>,
     state: RefCell<Option<WebViewSessionState>>,
+    /// When it was last shown, or busy (playing, loading) in the background.
     last_active: Cell<Instant>,
     /// Original http:// URL when we upgraded the current load to https://.
     upgraded_from: RefCell<Option<String>>,
@@ -1334,13 +1335,16 @@ impl BrowserWindow {
         let w = Rc::downgrade(self);
         self.notebook.connect_switch_page(move |nb, page, _| {
             let Some(win) = w.upgrade() else { return };
-            // Still the tab being left (this runs before the switch): if it's
-            // playing, it carries on playing.
+            // Still the tab being left (this runs before the switch): its time
+            // until it's unloaded counts from now, and if it's playing, it
+            // carries on playing.
             if let Some(old) = nb.current_page().and_then(|n| nb.nth_page(Some(n))).and_then(|p| win.tab_for_page(&p))
                 && old.page != *page
-                && old.view.borrow().as_ref().is_some_and(|v| v.is_playing_audio())
             {
-                win.park(&old);
+                old.last_active.set(Instant::now());
+                if old.view.borrow().as_ref().is_some_and(|v| v.is_playing_audio()) {
+                    win.park(&old);
+                }
             }
             if let Some(tab) = win.tab_for_page(page) {
                 win.unpark(&tab);
@@ -2908,12 +2912,15 @@ impl BrowserWindow {
             if minutes == 0 {
                 return glib::ControlFlow::Continue;
             }
-            let limit = Duration::from_secs(u64::from(minutes) * 60);
             let current = win.current_tab();
             for tab in win.tabs.borrow().iter() {
                 let is_current = current.as_ref().is_some_and(|c| Rc::ptr_eq(c, tab));
                 let busy = tab.view.borrow().as_ref().is_some_and(|v| v.is_playing_audio() || v.is_loading());
-                if !is_current && !busy && tab.last_active.get().elapsed() > limit {
+                if busy {
+                    // Its time counts from when it stops.
+                    tab.last_active.set(Instant::now());
+                }
+                if wisp_core::tabs::should_unload(minutes, tab.last_active.get().elapsed(), is_current, busy) {
                     win.suspend(tab);
                 }
             }

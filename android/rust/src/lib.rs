@@ -23,7 +23,7 @@ use wisp_core::plugins::{self, Api, PageScope, Plugin};
 use wisp_core::rt::{self, LocalFuture, Response, Runtime};
 use wisp_core::state::Store;
 use wisp_core::sync::Sync;
-use wisp_core::{address, privacy, vault};
+use wisp_core::{address, privacy, route, tabs, vault};
 
 uniffi::setup_scaffolding!();
 
@@ -90,6 +90,68 @@ pub fn login_host(url: &str) -> Option<String> {
 
 pub fn login_site(host: &str) -> String {
     plugins::site_of(host)
+}
+
+/// Whether what a page loads from `url` is refused because it's on this
+/// computer or the local network and the page isn't (for Wisp for Windows;
+/// see `privacy::blocks_local_request`).
+pub fn blocks_local_request(url: &str, initiator: &str, page: &str) -> bool {
+    privacy::blocks_local_request(url, initiator, page)
+}
+
+/// Whether a tab goes to save memory: see `tabs::should_unload`.
+#[uniffi::export]
+pub fn should_unload_tab(minutes: u32, idle_ms: u64, shown: bool, playing: bool) -> bool {
+    tabs::should_unload(minutes, Duration::from_millis(idle_ms), shown, playing)
+}
+
+#[derive(uniffi::Enum)]
+pub enum RouteState {
+    Waiting,
+    Open,
+    Failed,
+}
+
+/// Whether pages may load yet: see `route`. Not on the core's thread: the UI
+/// thread asks it for every page loaded.
+#[derive(uniffi::Object, Default)]
+pub struct RouteGate {
+    gate: std::sync::Mutex<route::RouteGate>,
+}
+
+impl RouteGate {
+    fn gate(&self) -> std::sync::MutexGuard<'_, route::RouteGate> {
+        self.gate.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[uniffi::export]
+impl RouteGate {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::default()
+    }
+
+    pub fn state(&self) -> RouteState {
+        match self.gate().state() {
+            route::Gate::Waiting => RouteState::Waiting,
+            route::Gate::Open => RouteState::Open,
+            route::Gate::Failed => RouteState::Failed,
+        }
+    }
+
+    pub fn shut(&self) {
+        self.gate().shut();
+    }
+
+    pub fn begin(&self, wanted: HashMap<String, String>) -> u64 {
+        self.gate().begin(wanted.into_iter().collect())
+    }
+
+    /// The names of the settings that aren't as asked for.
+    pub fn settle(&self, turn: u64, now: Option<HashMap<String, String>>) -> Vec<String> {
+        self.gate().settle(turn, now.map(|n| n.into_iter().collect()).as_ref())
+    }
 }
 
 #[derive(uniffi::Record)]
@@ -305,6 +367,7 @@ impl Core {
     }
 
     /// Change the settings named in `changes` (a JSON object) and save them.
+    /// Turning history or tabs off deletes what was kept, as on desktop.
     pub fn set_config(&self, changes: String) -> Result<(), WispError> {
         self.run(move |s| {
             let changes: Json = serde_json::from_str(&changes).map_err(|e| e.to_string())?;
@@ -318,7 +381,8 @@ impl Core {
             }
             let cfg: Config = serde_json::from_value(current).map_err(|e| e.to_string())?;
             cfg.save();
-            *s.config.borrow_mut() = cfg;
+            let before = s.config.replace(cfg);
+            s.store.settings_changed(&before, &s.config.borrow());
             Ok(())
         })?
         .map_err(WispError::from)
@@ -552,5 +616,54 @@ impl Core {
     /// first page that needs one doesn't wait.
     pub fn sync_warm_up(&self) -> Result<(), WispError> {
         self.run(|s| s.api.sync.warm_up())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoNetwork;
+
+    impl Host for NoNetwork {
+        fn http(&self, _id: u64, _method: String, _url: String, _body: Option<String>) {}
+    }
+
+    /// One test: the core's folders are set once for the whole run.
+    #[test]
+    fn turning_history_or_tabs_off_deletes_them() {
+        let dir = std::env::temp_dir().join(format!("wisp-ffi-test-{}", std::process::id()));
+        let sub = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let core = Core::new(sub("config"), sub("data"), sub("cache"), sub("plugins"), Arc::new(NoNetwork));
+        core.vault_create(None).unwrap();
+        let history = dir.join("data/history.enc");
+        let session = dir.join("data/session.enc");
+        let keep = || {
+            core.set_config(r#"{"save_history":true,"restore_tabs":true}"#.into()).unwrap();
+            core.record_visit("https://example.com/".into(), "Example".into()).unwrap();
+            core.save_now().unwrap();
+            core.save_tabs(vec![SavedTab { url: "https://example.com/".into(), title: "Example".into() }]).unwrap();
+            assert!(history.exists() && session.exists());
+        };
+        keep();
+        // Another setting leaves them be.
+        core.set_config(r#"{"javascript":false}"#.into()).unwrap();
+        assert_eq!(core.history().unwrap().len(), 1);
+        assert!(history.exists() && session.exists());
+
+        core.set_config(r#"{"save_history":false}"#.into()).unwrap();
+        assert!(!history.exists() && session.exists());
+        assert!(core.history().unwrap().is_empty());
+        core.set_config(r#"{"restore_tabs":false}"#.into()).unwrap();
+        assert!(!session.exists());
+
+        // On again: nothing of before comes back.
+        core.set_config(r#"{"save_history":true,"restore_tabs":true}"#.into()).unwrap();
+        assert!(core.history().unwrap().is_empty() && core.load_tabs().unwrap().is_empty());
+        // With one save, as the settings page on Windows sends them.
+        keep();
+        core.set_config(r#"{"save_history":false,"restore_tabs":false}"#.into()).unwrap();
+        assert!(!history.exists() && !session.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -128,6 +128,12 @@ fn privacy_switches(cl: &CommandLine) {
     for name in ["google-base-url", "google-apis-url", "gaia-url", "lso-url"] {
         set(name, "https://google.invalid/");
     }
+    // Pages on the internet can't reach this computer or the local network:
+    // requests are refused by Wisp (`ui::local_refused`), but WebSockets
+    // never come by there. Chromium's own check covers them, and names that
+    // turn out to be local; what it would ask about is refused
+    // (`quiet_preferences`).
+    set("enable-features", "LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets,LocalNetworkAccessChecksWebTransport");
     // WebRTC never reveals the computer's own addresses, nor goes around a
     // proxy.
     set("force-webrtc-ip-handling-policy", "disable_non_proxied_udp");
@@ -192,6 +198,10 @@ wrap_browser_process_handler! {
     struct WispProcess {}
 
     impl BrowserProcessHandler {
+        fn default_request_context_handler(&self) -> Option<RequestContextHandler> {
+            Some(ui::TablessRequests::new())
+        }
+
         fn on_context_initialized(&self) {
             if let Some(ctx) = request_context_get_global_context() {
                 quiet_preferences(&ctx);
@@ -253,11 +263,22 @@ fn quiet_preferences(ctx: &RequestContext) {
         ("profile.block_third_party_cookies", value_bool(third_party)),
         // 2: blocked. Pages don't ask to send notifications.
         ("profile.default_content_setting_values.notifications", value_int(2)),
+        // Nor to reach the local network or this computer.
+        ("profile.default_content_setting_values.local_network_access", value_int(2)),
+        ("profile.default_content_setting_values.local_network", value_int(2)),
+        ("profile.default_content_setting_values.loopback_network", value_int(2)),
     ];
     for (name, value) in prefs {
         if let Some(mut v) = value {
             let mut error = CefString::default();
             ctx.set_preference(Some(&CefString::from(name)), Some(&mut v), Some(&mut error));
+        }
+    }
+    // The same by Chromium's names for them (which it takes only with a
+    // profile on disk).
+    if config.get("persistent_profile").and_then(|v| v.as_bool()).unwrap_or(false) {
+        for kind in [ContentSettingTypes::LOCAL_NETWORK, ContentSettingTypes::LOOPBACK_NETWORK] {
+            ctx.set_content_setting(None, None, kind, ContentSettingValues::BLOCK);
         }
     }
 }

@@ -42,6 +42,7 @@ import org.mozilla.geckoview.GeckoSession.NavigationDelegate
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate
 import org.mozilla.geckoview.GeckoSession.ProgressDelegate
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
@@ -106,6 +107,7 @@ class MainActivity : Activity(), Plugins.Ui {
         // What a Wisp that was killed while on Tor left of Tor's files in the clear.
         if (Engine.route(this) != Engine.Route.TOR) Tor.sealIdle(this)
         Plugins.ui = this
+        Engine.onRoute = { set -> routeKnown(set) }
         Tabs.delegates = { tab, session -> connect(tab, session) }
         intent?.let { linkOf(it) }?.let { waiting += it }
         askVault { Engine.afterPrefs { Engine.installExtensions(this) { onReady() } } }
@@ -435,6 +437,12 @@ class MainActivity : Activity(), Plugins.Ui {
     override fun go(url: String) {
         val tab = Tabs.current ?: return openTab(url, true)
         tab.url = url
+        if (tab.waiting) {
+            // Loaded once the route is set, in place of what it had.
+            tab.state = null
+            if (Engine.routeFailed) showRouteFailed()
+            return
+        }
         tab.session.loadUri(url)
     }
 
@@ -442,7 +450,11 @@ class MainActivity : Activity(), Plugins.Ui {
 
     private fun show(tab: Tab) {
         val old = Tabs.current
-        if (old != null && old != tab && old.loaded) old.session.setActive(false)
+        if (old != null && old != tab) {
+            // Its time until it's unloaded counts from now.
+            old.lastShown = System.currentTimeMillis()
+            if (old.loaded) old.session.setActive(false)
+        }
         Tabs.current = tab
         tab.lastShown = System.currentTimeMillis()
         val s = tab.session
@@ -467,6 +479,7 @@ class MainActivity : Activity(), Plugins.Ui {
     private fun reveal(tab: Tab) {
         if (!tab.pending) return
         tab.pending = false
+        Tabs.pending.remove(tab)
         val from = tab.openedFrom
         tab.openedFrom = null
         val at = from?.let { Tabs.list.indexOf(it) }?.takeIf { it >= 0 }?.plus(1) ?: Tabs.list.size
@@ -478,6 +491,7 @@ class MainActivity : Activity(), Plugins.Ui {
     private fun dropPending(tab: Tab) {
         if (!tab.pending) return
         tab.pending = false
+        Tabs.pending.remove(tab)
         tab.openedFrom = null
         runCatching { tab.close() }
     }
@@ -529,15 +543,19 @@ class MainActivity : Activity(), Plugins.Ui {
             .show()
     }
 
-    /** Background tabs unload after `suspend_tabs_after_minutes`; they keep their history. */
+    /**
+     * Background tabs unload after `suspend_tabs_after_minutes`; they keep
+     * their history. One that's playing stays, and its time counts from when
+     * it stops.
+     */
     private fun startSuspendTimer() {
         main.postDelayed(object : Runnable {
             override fun run() {
                 val minutes = Engine.config.optInt("suspend_tabs_after_minutes", 15)
-                if (minutes > 0) {
-                    val before = System.currentTimeMillis() - minutes * 60_000L
-                    Tabs.list.filter { it != Tabs.current && it.loaded && it.lastShown < before }.forEach { it.suspend() }
-                }
+                val now = System.currentTimeMillis()
+                Tabs.list.filter {
+                    it.loaded && uniffi.wisp_ffi.shouldUnloadTab(maxOf(minutes, 0).toUInt(), maxOf(now - it.lastShown, 0L).toULong(), it == Tabs.current, it.playing)
+                }.forEach { it.suspend() }
                 main.postDelayed(this, 60_000)
             }
         }, 60_000)
@@ -560,9 +578,54 @@ class MainActivity : Activity(), Plugins.Ui {
 
     private fun isWebPage(url: String) = url.startsWith("https://") || url.startsWith("http://")
 
+    /** A page may load once the route is set, and not at all if Gecko refused it. */
+    private fun alongRoute(): GeckoResult<AllowOrDeny> {
+        if (Engine.routeOpen) return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+        val answer = GeckoResult<AllowOrDeny>()
+        Engine.askRoute { set -> answer.complete(if (set) AllowOrDeny.ALLOW else AllowOrDeny.DENY) }
+        return answer
+    }
+
+    /** The message about the route's settings is up. */
+    private var routeNotice = false
+
+    /**
+     * Gecko has the route's settings, or refused them. Refused: every tab
+     * stops there and then (their pages would go on loading some other way),
+     * and nothing loads until they're set. Tabs keep their addresses, and
+     * load by themselves once it works.
+     */
+    private fun routeKnown(set: Boolean) {
+        if (set) {
+            if (!routeNotice) return
+            routeNotice = false
+            hideNotice()
+            if (Engine.route(this) == Engine.Route.TOR && !Tor.ready) showConnecting()
+            return
+        }
+        Tabs.pending.toList().forEach { dropPending(it) }
+        val current = Tabs.current
+        if (Tabs.list.any { it.loaded && !it.waiting }) {
+            gecko.releaseSession()
+            Tabs.list.forEach { it.suspend() }
+            if (current != null) show(current)
+        }
+        showRouteFailed()
+    }
+
+    private fun showRouteFailed() {
+        showNotice(
+            "Wisp couldn't set how pages reach the internet (route: ${routeName(Engine.route(this))}), so nothing loads: it could go around the route",
+            "Try again" to { startRoute() },
+        )
+        routeNotice = true
+    }
+
     private fun connect(tab: Tab, session: GeckoSession) {
         session.navigationDelegate = object : NavigationDelegate {
             override fun onLocationChange(session: GeckoSession, url: String?, perms: MutableList<PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
+                // (The blank page of a tab still waiting for the route isn't its address.)
+                if (tab.waiting) return
                 tab.url = url ?: return
                 if (tab.pending && !tab.failed && isWebPage(url)) reveal(tab)
                 if (tab == Tabs.current && !address.hasFocus()) address.setText(if (url == "about:blank") "" else Plugins.displayUrl(url))
@@ -589,19 +652,22 @@ class MainActivity : Activity(), Plugins.Ui {
                     session.loadUri(clean)
                     return GeckoResult.fromValue(AllowOrDeny.DENY)
                 }
-                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+                return alongRoute()
             }
 
             override fun onSubframeLoadRequest(session: GeckoSession, request: NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny> =
-                GeckoResult.fromValue(if (Engine.core.isAppLink(request.uri)) AllowOrDeny.DENY else AllowOrDeny.ALLOW)
+                if (Engine.core.isAppLink(request.uri)) GeckoResult.fromValue(AllowOrDeny.DENY) else alongRoute()
 
-            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession> {
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                // GeckoView loads it by itself: not without the route.
+                if (!Engine.routeOpen) return null
                 // Links with target=_blank, and pop-ups Gecko let through (a
                 // click opened them), load out of sight: the tab appears once
                 // its page does (`reveal`), and goes unseen if it never does.
                 val opened = Tab(uri)
                 opened.pending = true
                 opened.openedFrom = tab
+                Tabs.pending += opened
                 val s = opened.forPopup()
                 main.postDelayed({ dropPending(opened) }, POPUP_WAIT_MS)
                 return GeckoResult.fromValue(s)
@@ -637,11 +703,28 @@ class MainActivity : Activity(), Plugins.Ui {
             }
 
             override fun onSessionStateChange(session: GeckoSession, state: GeckoSession.SessionState) {
-                tab.state = state
+                if (!tab.waiting) tab.state = state
+            }
+        }
+        // Video and music, which keep playing in the background.
+        session.mediaSessionDelegate = object : MediaSession.Delegate {
+            override fun onPlay(session: GeckoSession, media: MediaSession) {
+                if (tab.loaded && tab.session == session) tab.playing = true
+            }
+
+            override fun onPause(session: GeckoSession, media: MediaSession) = stopped(session)
+
+            override fun onStop(session: GeckoSession, media: MediaSession) = stopped(session)
+
+            override fun onDeactivated(session: GeckoSession, media: MediaSession) = stopped(session)
+
+            private fun stopped(session: GeckoSession) {
+                if (tab.loaded && tab.session == session) tab.playing = false
             }
         }
         session.contentDelegate = object : ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
+                if (tab.waiting) return
                 tab.title = title.orEmpty()
                 val url = tab.url
                 if (isWebPage(url) && !title.isNullOrEmpty()) work.execute { runCatching { Engine.core.setTitle(url, title) } }
@@ -1275,6 +1358,7 @@ class MainActivity : Activity(), Plugins.Ui {
      */
     private fun switchRoute(route: Engine.Route) {
         closeAllTabs()
+        Engine.shutRoute()
         Engine.setRoute(this, route)
         val fresh = { startRoute { if (Tabs.list.isEmpty()) openTab(home(), true) } }
         Engine.runtime.storageController.clearData(StorageController.ClearFlags.ALL).accept({ fresh() }, { fresh() })
@@ -1283,6 +1367,7 @@ class MainActivity : Activity(), Plugins.Ui {
 
     /** Close every tab (and its session), leaving none open. */
     private fun closeAllTabs() {
+        Tabs.pending.toList().forEach { dropPending(it) }
         Tabs.list.toList().forEach { it.close() }
         Tabs.list.clear()
         Tabs.current = null
@@ -1301,9 +1386,11 @@ class MainActivity : Activity(), Plugins.Ui {
         when (route) {
             Engine.Route.ORBOT -> checkOrbot()
             Engine.Route.TOR -> {
-                if (!Tor.ready) showNotice(if (Tor.bridges(this) == Tor.Bridges.NONE) "Connecting to Tor… pages load once it's connected" else "Connecting to Tor through bridges… pages load once it's connected")
+                if (!Tor.ready) showConnecting()
                 Tor.start(this) { status ->
                     main.post {
+                        // Gecko couldn't be pointed at Tor: that message stays.
+                        if (Engine.routeFailed) return@post
                         when (status) {
                             org.torproject.jni.TorService.STATUS_ON -> {
                                 hideNotice()
@@ -1322,6 +1409,9 @@ class MainActivity : Activity(), Plugins.Ui {
             Engine.Route.DIRECT -> {}
         }
     }
+
+    private fun showConnecting() =
+        showNotice(if (Tor.bridges(this) == Tor.Bridges.NONE) "Connecting to Tor… pages load once it's connected" else "Connecting to Tor through bridges… pages load once it's connected")
 
     /**
      * Wipe everything Wisp keeps: tabs, history, the vault (saved logins,

@@ -120,7 +120,10 @@ security fixes reach Wisp, so move to each one.
   - Changing the route asks first, then closes every tab (background ones
     too) and clears cookies, site storage and caches, so no site you had
     open sees you arrive by the other route; a new tab opens only once
-    Gecko has the new route's settings. On Tor (built in or Orbot) Gecko's
+    Gecko has the new route's settings. If Gecko refuses any of them, every
+    tab stops and nothing loads (pages, sync, updates) until they're in place;
+    Wisp says so, with **Try again**. A proxy the phone is set to use is never
+    gone around either: if it's down, pages fail. On Tor (built in or Orbot) Gecko's
     *resist fingerprinting* is on too, pages are asked for in US English,
     and the Fingerprint Shield plugin leaves Gecko's values alone.
 - **Local addresses**: web pages can't reach this phone's own servers
@@ -158,6 +161,13 @@ security fixes reach Wisp, so move to each one.
   Android's "Clear storage" does. What's on the sync service stays there.
 - **No backups**: nothing of Wisp's goes into Android's cloud backups or
   device transfers.
+
+## Tabs
+
+Background tabs unload after a while (`suspend_tabs_after_minutes`, 15 unless
+changed), counted from when you leave them, and load again when you come back.
+One that's playing video or music stays, and its time counts from when it
+stops.
 
 ## Downloads
 

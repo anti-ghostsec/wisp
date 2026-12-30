@@ -11,6 +11,7 @@
 
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 /// WebKit refuses lists above ~150k rules; stay well below.
 const MAX_RULES: usize = 120_000;
@@ -48,6 +49,17 @@ pub fn convert(text: &str) -> Converted {
     // Exceptions only override rules that come before them.
     blocks.extend(allows);
     Converted { json: Json::Array(blocks).to_string(), rules, skipped }
+}
+
+/// `convert`, with the result kept in `dir` as `<base>.json`. Returns the
+/// name it's compiled under, which changes with what's in it. Slow for a big
+/// list: not for the UI thread.
+pub fn convert_to_cache(text: &str, dir: &Path, base: &str) -> (String, Converted) {
+    let converted = convert(text);
+    let ident = format!("{base}-{:016x}", crate::plugins::hash(&converted.json));
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(dir.join(format!("{base}.json")), &converted.json);
+    (ident, converted)
 }
 
 /// Returns (rule, is_exception).
@@ -594,6 +606,18 @@ mod tests {
 
     fn one(rule: &str) -> Json {
         convert_rule(rule).map(|(r, _)| r).unwrap_or(Json::Null)
+    }
+
+    #[test]
+    fn a_converted_list_is_kept_under_a_name_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("wisp-adblock-test-{}", std::process::id()));
+        let (first, list) = convert_to_cache("||ads.example^\n", &dir, "adblock-easylist");
+        assert_eq!(list.rules, 1);
+        assert_eq!(std::fs::read_to_string(dir.join("adblock-easylist.json")).unwrap(), list.json);
+        assert!(first.starts_with("adblock-easylist-"));
+        assert_eq!(convert_to_cache("||ads.example^\n", &dir, "adblock-easylist").0, first);
+        assert_ne!(convert_to_cache("||other.example^\n", &dir, "adblock-easylist").0, first);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

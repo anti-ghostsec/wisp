@@ -1484,12 +1484,18 @@ wrap_context_menu_handler! {
 }
 
 wrap_resource_request_handler! {
-    struct Blocking {}
+    struct Blocking {
+        // The origin that asks, as Chromium knows it ("null" if it's hidden).
+        initiator: String,
+    }
 
     impl ResourceRequestHandler {
-        fn on_before_resource_load(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>, _callback: Option<&mut Callback>) -> ReturnValue {
+        fn on_before_resource_load(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>, _callback: Option<&mut Callback>) -> ReturnValue {
             let Some(r) = request else { return ReturnValue::CONTINUE };
             let url = s(&r.url());
+            if local_refused(&url, &self.initiator, browser, r.resource_type()) {
+                return ReturnValue::CANCEL;
+            }
             let page = frame.map(|f| s(&f.url())).filter(|u| !u.is_empty()).unwrap_or_else(|| s(&r.first_party_for_cookies()));
             // A form sent to an http:// address goes to the https:// one, with
             // what's in it.
@@ -1504,6 +1510,62 @@ wrap_resource_request_handler! {
                 ReturnValue::CANCEL
             } else {
                 ReturnValue::CONTINUE
+            }
+        }
+
+        fn on_resource_redirect(&self, browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>, _response: Option<&mut Response>, new_url: Option<&mut CefString>) {
+            // A site can't send a request on to the local network either.
+            let (Some(r), Some(to)) = (request, new_url) else { return };
+            if local_refused(&to.to_string(), &self.initiator, browser, r.resource_type()) {
+                *to = cs(NOWHERE);
+            }
+        }
+    }
+}
+
+/// An address that can't exist, for a redirect that's refused.
+const NOWHERE: &str = "https://refused.invalid/";
+
+/// Whether a request is refused because it's for this computer or the local
+/// network and comes from a page that isn't on them (a site finding out
+/// which apps you run, or reaching your router). A page itself may be opened
+/// there: the address bar goes anywhere, as on desktop.
+fn local_refused(url: &str, initiator: &str, browser: Option<&mut Browser>, kind: ResourceType) -> bool {
+    if kind == ResourceType::MAIN_FRAME || kind == ResourceType::NAVIGATION_PRELOAD_MAIN_FRAME {
+        return false;
+    }
+    let page = browser.and_then(|b| b.main_frame()).map(|f| s(&f.url())).unwrap_or_default();
+    wisp_ffi::blocks_local_request(url, initiator, &page)
+}
+
+wrap_request_context_handler! {
+    // Requests no tab makes: service workers' (which have an initiator),
+    // and Wisp's own (which have none, and are left alone).
+    pub struct TablessRequests {}
+
+    impl RequestContextHandler {
+        fn resource_request_handler(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _request: Option<&mut Request>, _is_navigation: c_int, _is_download: c_int, request_initiator: Option<&CefString>, _disable_default_handling: Option<&mut c_int>) -> Option<ResourceRequestHandler> {
+            let initiator = request_initiator.map(|i| i.to_string()).filter(|i| !i.is_empty())?;
+            Some(Tabless::new(initiator))
+        }
+    }
+}
+
+wrap_resource_request_handler! {
+    struct Tabless {
+        initiator: String,
+    }
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>, _callback: Option<&mut Callback>) -> ReturnValue {
+            let Some(r) = request else { return ReturnValue::CONTINUE };
+            if local_refused(&s(&r.url()), &self.initiator, None, r.resource_type()) { ReturnValue::CANCEL } else { ReturnValue::CONTINUE }
+        }
+
+        fn on_resource_redirect(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>, _response: Option<&mut Response>, new_url: Option<&mut CefString>) {
+            let (Some(r), Some(to)) = (request, new_url) else { return };
+            if local_refused(&to.to_string(), &self.initiator, None, r.resource_type()) {
+                *to = cs(NOWHERE);
             }
         }
     }
@@ -1552,8 +1614,8 @@ wrap_request_handler! {
             }
         }
 
-        fn resource_request_handler(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _request: Option<&mut Request>, _is_navigation: c_int, _is_download: c_int, _request_initiator: Option<&CefString>, _disable_default_handling: Option<&mut c_int>) -> Option<ResourceRequestHandler> {
-            Some(Blocking::new())
+        fn resource_request_handler(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _request: Option<&mut Request>, _is_navigation: c_int, _is_download: c_int, request_initiator: Option<&CefString>, _disable_default_handling: Option<&mut c_int>) -> Option<ResourceRequestHandler> {
+            Some(Blocking::new(request_initiator.map(|i| i.to_string()).unwrap_or_default()))
         }
 
         fn on_open_urlfrom_tab(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, target_url: Option<&CefString>, _target_disposition: WindowOpenDisposition, _user_gesture: c_int) -> c_int {

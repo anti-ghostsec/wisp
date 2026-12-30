@@ -18,7 +18,17 @@ class Tab(var url: String, var title: String = "") {
     var canGoBack = false
     var canGoForward = false
     var secure = false
+    /** When it was last shown, or played something: its time until it's unloaded counts from then. */
     var lastShown = System.currentTimeMillis()
+    /** Playing video or music: it isn't unloaded, whatever tab is shown. */
+    var playing = false
+        set(on) {
+            if (field && !on) lastShown = System.currentTimeMillis()
+            field = on
+        }
+    /** Open, but its page not asked for yet: the route isn't set. */
+    var waiting = false
+        private set
     /**
      * A tab a page opened (a target=_blank link, a pop-up after a click)
      * that hasn't shown a page yet: kept out of the tab list until it does,
@@ -38,8 +48,15 @@ class Tab(var url: String, var title: String = "") {
         val s = create()
         s.open(Engine.runtime)
         Plugins.attachAll(s)
-        val kept = state
-        if (kept != null) s.restoreState(kept) else s.loadUri(url)
+        waiting = true
+        // What it is by then: another address may have been typed meanwhile.
+        Engine.whenRouted {
+            if (_session === s) {
+                waiting = false
+                val kept = state
+                if (kept != null) s.restoreState(kept) else s.loadUri(url)
+            }
+        }
         return s
     }
 
@@ -68,6 +85,7 @@ class Tab(var url: String, var title: String = "") {
     fun suspend() {
         val s = _session ?: return
         _session = null
+        playing = false
         s.close()
         Engine.forgetUploads(id)
     }
@@ -88,6 +106,8 @@ class Tab(var url: String, var title: String = "") {
 object Tabs {
     val list = mutableListOf<Tab>()
     var current: Tab? = null
+    /** Tabs pages opened that haven't shown a page yet, so aren't in [list]. */
+    val pending = mutableListOf<Tab>()
     /** Sets a new session's delegates (the activity's). */
     var delegates: ((Tab, GeckoSession) -> Unit)? = null
 

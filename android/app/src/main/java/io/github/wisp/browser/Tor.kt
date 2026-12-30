@@ -95,7 +95,8 @@ object Tor {
             ready = status == TorService.STATUS_ON && socket(context).exists()
             // Read by now: the bridge lines in it don't stay on disk in the clear.
             if (status == TorService.STATUS_ON) TorService.getTorrc(context).delete()
-            // Pages reload (onChange) only once Gecko is pointed at Tor.
+            // Pages reload (onChange) only once Gecko is pointed at Tor (if it
+            // can't be, nothing loads: Engine.routeOpen).
             val changed = status
             Engine.applyPrefs(context).accept({ onChange?.invoke(changed) }, { onChange?.invoke(changed) })
         }

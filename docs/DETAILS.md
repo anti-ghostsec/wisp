@@ -94,7 +94,8 @@
   process where WebKit allows it (`shared_web_process`). Plugins share a
   second one, so a page that's busy loading doesn't hold up their buttons.
 - **Tab suspension**: background tabs unload after `suspend_tabs_after_minutes`
-  of inactivity. They keep their history and reload when you switch back.
+  of inactivity, counted from when you leave them (or they stop playing).
+  They keep their history and reload when you switch back.
 - **Background tabs wait**: a link opened in the background (middle-click,
   Ctrl+click, Open in New Tab) loads only when you first switch to it, so
   opening several videos at once doesn't load and buffer them all together.

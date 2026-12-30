@@ -156,6 +156,11 @@ impl Drop for FilterGuard {
     }
 }
 
+/// Slow work on a thread of its own, so the window doesn't stutter.
+async fn off_ui<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    wisp_core::rt::spawn_blocking(work).await.and_then(|r| r)
+}
+
 struct PageKey {
     plugin: String,
     view: glib::WeakRef<WebView>,
@@ -726,14 +731,26 @@ impl PluginHost {
         }
         self.filters.borrow_mut().insert(p.manifest.id.clone(), Vec::new());
         for file in &p.manifest.blocklists {
-            let Some(src) = p.read(file) else { continue };
-            let ident = format!("{}-{}-{:016x}", p.key(), sanitize(file), hash(&src));
+            let Some(path) = p.file(file) else {
+                eprintln!("wisp: plugin {}: missing or invalid file {file}", p.manifest.id);
+                continue;
+            };
+            let prefix = format!("{}-{}", p.key(), sanitize(file));
             let host = Rc::downgrade(self);
             let plugin = p.clone();
             let guard = self.hold_filters();
             glib::spawn_future_local(async move {
-                if let Some(host) = host.upgrade() {
-                    host.load_or_compile(&plugin, &ident, || Some(src)).await;
+                let read = off_ui(move || {
+                    let src = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    Ok((format!("{prefix}-{:016x}", hash(&src)), src))
+                });
+                match read.await {
+                    Ok((ident, src)) => {
+                        if let Some(host) = host.upgrade() {
+                            host.load_or_compile(&plugin, &ident, || Ok(src)).await;
+                        }
+                    }
+                    Err(e) => eprintln!("wisp: plugin {}: {e}", plugin.manifest.id),
                 }
                 drop(guard);
             });
@@ -750,17 +767,24 @@ impl PluginHost {
         }
     }
 
-    /// Load a compiled filter by identifier, compiling `source()` if it isn't cached.
+    /// Load a compiled filter by identifier, compiling `source()` if it isn't
+    /// cached. `source` runs on a worker thread.
     async fn load_or_compile(
         &self,
         p: &Rc<Plugin>,
         ident: &str,
-        source: impl FnOnce() -> Option<String>,
+        source: impl FnOnce() -> Result<String, String> + Send + 'static,
     ) -> bool {
         let filter = match self.filter_store.load_future(ident).await {
             Ok(f) => f,
             Err(_) => {
-                let Some(src) = source() else { return false };
+                let src = match off_ui(source).await {
+                    Ok(src) => src,
+                    Err(e) => {
+                        eprintln!("wisp: plugin {}: cannot read {ident}: {e}", p.manifest.id);
+                        return false;
+                    }
+                };
                 let bytes = glib::Bytes::from_owned(src.into_bytes());
                 match self.filter_store.save_future(ident, &bytes).await {
                     Ok(f) => f,
@@ -809,7 +833,7 @@ impl PluginHost {
 
         if let Some(ident) = &cached {
             let json_path = dir.join(format!("{base}.json"));
-            if self.load_or_compile(p, ident, || fs::read_to_string(&json_path).ok()).await {
+            if self.load_or_compile(p, ident, move || fs::read_to_string(&json_path).map_err(|e| e.to_string())).await {
                 guard = None;
             }
         }
@@ -835,14 +859,17 @@ impl PluginHost {
             // Don't compete with page loads right after startup.
             glib::timeout_future_seconds(30).await;
         }
-        match self.fetch_text(&list.url).await {
+        let converted = match self.fetch_text(&list.url).await {
             Ok(text) => {
-                let converted = adblock::convert(&text);
-                let ident = format!("{base}-{:016x}", hash(&converted.json));
-                let _ = fs::create_dir_all(&dir);
-                let _ = fs::write(dir.join(format!("{base}.json")), &converted.json);
+                let (dir, base) = (dir.clone(), base.clone());
+                off_ui(move || Ok(adblock::convert_to_cache(&text, &dir, &base))).await
+            }
+            Err(e) => Err(e),
+        };
+        match converted {
+            Ok((ident, converted)) => {
                 let json = converted.json;
-                if self.load_or_compile(p, &ident, move || Some(json)).await {
+                if self.load_or_compile(p, &ident, move || Ok(json)).await {
                     let _ = fs::write(&meta_path, &ident);
                     if let Some(old) = cached.filter(|o| *o != ident) {
                         let _ = self.filter_store.remove_future(&old).await;

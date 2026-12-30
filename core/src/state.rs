@@ -4,7 +4,7 @@
 //! with a Wisp password set, they can't be read without it. While the vault
 //! is locked nothing is recorded, read or written.
 
-use crate::config;
+use crate::config::{self, Config};
 use crate::vault;
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
@@ -134,6 +134,17 @@ impl Store {
         vault::wipe(&history_path());
         if let Err(e) = vault::get().renew_data_key() {
             eprintln!("wisp: history cleared, but the key it was sealed with stays: {e}");
+        }
+    }
+
+    /// The settings changed: turning history or tabs off deletes what was
+    /// kept, at that moment.
+    pub fn settings_changed(&self, before: &Config, after: &Config) {
+        if before.save_history && !after.save_history {
+            self.clear_history();
+        }
+        if before.restore_tabs && !after.restore_tabs {
+            self.clear_session();
         }
     }
 
