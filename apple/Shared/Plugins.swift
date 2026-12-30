@@ -121,9 +121,6 @@ final class PluginHost: NSObject, WKScriptMessageHandlerWithReply, WKURLSchemeHa
 
     func get(_ id: String) -> Plugin? { plugins.first { $0.id == id } }
 
-    /// Whether Wisp itself is dark because of a plugin (Dark Mode).
-    var wantsDark: Bool { enabled.contains { $0.info.colorScheme == "dark" } }
-
     func setEnabled(_ id: String, _ on: Bool) {
         try? WispCore.shared.setPluginEnabled(id: id, enabled: on)
         let infos = (try? WispCore.shared.plugins()) ?? []

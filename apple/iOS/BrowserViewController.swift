@@ -159,9 +159,8 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, WKNavi
         ])
     }
 
-    /// Light or dark: the phone's choice, or dark with the Dark Mode plugin.
+    /// The tabs button's edge, in the phone's light or dark colours.
     private func repaint() {
-        view.window?.overrideUserInterfaceStyle = PluginHost.shared.wantsDark ? .dark : .unspecified
         tabsButton.layer.borderColor = UIColor.label.resolvedColor(with: traitCollection).cgColor
     }
 

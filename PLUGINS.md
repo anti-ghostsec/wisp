@@ -100,7 +100,6 @@ The plugins that come with Wisp aren't checked this way.
 | `context_menu` | Right-click menu entries. `contexts` says where they show: `editable` (text fields), `link`, `media` (video and audio), `selection` or `page` (everywhere, the default). Choosing one sends a `context-menu` event `{ id, tabId, pageUrl, pageTitle, linkUrl, mediaUrl }` to the plugin's background script if it has one, otherwise to its isolated script on that page. |
 | `background` | Scripts that run in a hidden page (`wisp-plugin://<id>/_background.html`) for as long as the plugin is enabled, like an extension's background page. They have the `wisp` API. |
 | `native` | A helper program the background script talks to (needs `native`): the command and its arguments. Arguments naming files in the plugin folder become full paths; the command is looked up on `PATH`. It speaks the WebExtensions native-messaging format (JSON preceded by a 32-bit little-endian length), so Firefox helpers work unchanged. It starts with the first message, once you've allowed it: a helper runs as you, outside the browser's sandbox, so Wisp shows the exact command and asks first. **Allow** is remembered for that plugin and command (`allowed_native_helpers` in `config.json`; a changed command asks again); **Don't Allow** holds until Wisp restarts, and `wisp.native.post` fails meanwhile. It stops when the plugin is disabled. |
-| `color_scheme` | `"dark"`: while the plugin is enabled, pages are told the user prefers dark (`prefers-color-scheme: dark`) and Wisp's own UI turns dark. `dark-mode` uses it so sites show their own dark theme. |
 | `sync_prefixes` | Title prefixes of synced entries this plugin may read and write. |
 
 Plugin pages are files in the plugin folder, served at `wisp-plugin://<id>/<file>`
@@ -201,7 +200,6 @@ reach it, and calls can't claim to come from a different plugin.
 | `element-blocker` | Use a context menu, `document_start` CSS from storage, a shadow-DOM overlay in the page and a plugin page; starts out of the toolbar |
 | `fingerprint-shield` | Use a page-world script at `document_start` |
 | `cookie-banner-hider` | Use CSS only |
-| `dark-mode` | Use CSS and `color_scheme`, disabled by default |
 | `vidgrab` | Use a background script, a native helper, a popup, badges, media events and context menus (a port of a Firefox add-on) |
 
 ## Debugging

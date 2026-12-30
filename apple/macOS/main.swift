@@ -156,7 +156,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSTextFieldDele
 
     /// Toolbar buttons, the bookmarks bar, light or dark.
     func refreshChrome() {
-        NSApp.appearance = (WispCore.bool("dark_ui", false) || PluginHost.shared.wantsDark) ? NSAppearance(named: .darkAqua) : nil
+        NSApp.appearance = WispCore.bool("dark_ui", false) ? NSAppearance(named: .darkAqua) : nil
         bookmarksRow.isHidden = !WispCore.bool("show_bookmarks_bar", true)
         pluginButtons.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for p in PluginHost.shared.enabled where p.info.toolbar {

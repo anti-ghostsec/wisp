@@ -102,8 +102,6 @@ class MainActivity : Activity(), Plugins.Ui {
         applyScreenPrivacy()
         buildUi()
         Engine.start(this)
-        // The Dark mode plugin, known once the engine has started.
-        repaint()
         // What a Wisp that was killed while on Tor left of Tor's files in the clear.
         if (Engine.route(this) != Engine.Route.TOR) Tor.sealIdle(this)
         Plugins.ui = this
@@ -371,7 +369,7 @@ class MainActivity : Activity(), Plugins.Ui {
         for (i in 0 until notice.childCount) (notice.getChildAt(i) as? TextView)?.takeIf { it !is Button }?.setTextColor(palette.text)
     }
 
-    /** Light or dark again, if that changed (the phone's dark mode, the Dark mode plugin). */
+    /** Light or dark again, if that changed (the phone's dark mode). */
     private fun repaint() {
         val now = Palette.of(this)
         if (now.dark == palette.dark) return
@@ -1465,8 +1463,6 @@ class MainActivity : Activity(), Plugins.Ui {
                 if (changed.isEmpty()) return@setPositiveButton
                 for (i in changed.drop(1)) Engine.core.setPluginEnabled(list[i].id, checked[i])
                 Engine.setPluginEnabled(this, list[changed[0]].id, checked[changed[0]]) {
-                    // Wisp itself goes dark (or light) with the Dark mode plugin.
-                    repaint()
                     Toast.makeText(this, "Reload pages to apply", Toast.LENGTH_SHORT).show()
                 }
             }

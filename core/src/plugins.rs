@@ -70,10 +70,6 @@ pub struct Manifest {
     /// become full paths.
     #[serde(default)]
     pub native: Vec<String>,
-    /// "dark": while enabled, pages are told the user prefers a dark color
-    /// scheme (`prefers-color-scheme: dark`), and the browser UI turns dark.
-    #[serde(default)]
-    pub color_scheme: Option<String>,
 }
 
 /// An entry added to the page's right-click menu. Choosing it sends a

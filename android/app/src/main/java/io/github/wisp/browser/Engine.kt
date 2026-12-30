@@ -76,7 +76,6 @@ object Engine {
         )
         config = JSONObject(core.configJson())
         plugins = core.plugins()
-        val dark = plugins.any { it.enabled && it.colorScheme == "dark" }
         val cfg = config
         // Trackers blocked: ads, analytics, social, fingerprinters, miners.
         // Not Gecko's "content" trackers, nor its strict list: those are
@@ -108,7 +107,7 @@ object Engine {
             // Pages' console in logcat, for debug builds only.
             .consoleOutput(app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
             .allowInsecureConnections(if (cfg.optBoolean("https_only", true)) GeckoRuntimeSettings.HTTPS_ONLY else GeckoRuntimeSettings.ALLOW_ALL)
-            .preferredColorScheme(if (dark) GeckoRuntimeSettings.COLOR_SCHEME_DARK else GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM)
+            .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM)
             .contentBlocking(blocking)
             // Pages' processes as Android isolated processes (no permissions,
             // no files, no other app's services) at Safest only. There,

@@ -8,10 +8,8 @@ import android.os.Build
 import android.view.WindowInsetsController
 
 /**
- * Wisp's own colours, light or dark: dark when the phone is in dark mode,
- * or when the Dark mode plugin is on (it darkens pages, and Wisp around
- * them goes with it). Pages pick their own scheme from the same choice
- * (Engine's preferredColorScheme).
+ * Wisp's own colours, light or dark, as the phone is. Pages are left as
+ * their sites make them.
  */
 class Palette(val dark: Boolean) {
     val background = if (dark) Color.rgb(0x12, 0x12, 0x14) else Color.WHITE
@@ -42,8 +40,7 @@ class Palette(val dark: Boolean) {
     companion object {
         fun of(context: Context): Palette {
             val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-            val plugin = Engine.started && Engine.plugins.any { it.enabled && it.colorScheme == "dark" }
-            return Palette(night || plugin)
+            return Palette(night)
         }
     }
 }

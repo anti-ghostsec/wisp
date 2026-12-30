@@ -213,8 +213,6 @@ pub struct PluginInfo {
     pub actions: Vec<PluginAction>,
     pub context_menu: Vec<PluginMenuItem>,
     pub permissions: Vec<String>,
-    /// "dark" for a plugin that asks pages for their dark theme.
-    pub color_scheme: Option<String>,
     /// Its actions sit in desktop Wisp's toolbar (else only in its ☰ menu).
     pub toolbar: bool,
 }
@@ -537,7 +535,6 @@ impl Core {
                             .map(|c| PluginMenuItem { id: c.id.clone(), label: c.label.clone(), contexts: c.contexts.clone() })
                             .collect(),
                         permissions: m.permissions.clone(),
-                        color_scheme: m.color_scheme.clone(),
                         toolbar: m.toolbar,
                     }
                 })

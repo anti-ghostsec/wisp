@@ -95,7 +95,6 @@ impl PluginUi for UiBridge {
     fn plugins_changed(&self) {
         if let Some(shared) = self.0.upgrade() {
             shared.install_plugin_accels();
-            shared.apply_color_scheme();
             for win in shared.windows.borrow().iter() {
                 win.rebuild_plugin_bar();
             }
@@ -256,11 +255,13 @@ impl Shared {
         if let Some(settings) = gtk::Settings::default() {
             settings.set_gtk_recent_files_enabled(false);
             settings.set_gtk_recent_files_max_age(0);
+            // Pages aren't told to go dark, whatever GTK is set to: only
+            // Wisp's own window does (`dark_ui`).
+            settings.set_gtk_application_prefer_dark_theme(false);
         }
         install_css();
         apply_dark_ui(shared.config.borrow().dark_ui);
         shared.install_plugin_accels();
-        shared.apply_color_scheme();
         shared
     }
 
@@ -533,15 +534,6 @@ impl Shared {
     /// is open: one blank tab, filled by `fill_after_unlock`.
     pub fn waiting_window(self: &Rc<Self>) -> Rc<BrowserWindow> {
         BrowserWindow::new(self, &["about:blank".to_string()])
-    }
-
-    /// Pages see `prefers-color-scheme: dark` (and the UI goes dark) while
-    /// an enabled plugin asks for it, e.g. Dark Mode.
-    fn apply_color_scheme(&self) {
-        let dark = self.plugins.enabled().any(|p| p.manifest.color_scheme.as_deref() == Some("dark"));
-        if let Some(settings) = gtk::Settings::default() {
-            settings.set_gtk_application_prefer_dark_theme(dark);
-        }
     }
 
     fn watch_downloads(self: &Rc<Self>) {
