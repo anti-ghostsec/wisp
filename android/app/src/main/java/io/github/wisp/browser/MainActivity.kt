@@ -55,6 +55,8 @@ import java.util.concurrent.Executors
 private const val PICK_FILES = 1
 private const val RELOCK_AFTER_MS = 5 * 60_000L
 private const val OLD_AFTER_DAYS = 60
+/** The same words as desktop Wisp's ☰ menu. */
+private const val DARK_LABEL = "Dark browser (pages unchanged)"
 /** A new tab to type an address or search into (a search with nothing typed yet). */
 private const val TYPE = "wisp:type"
 /** How long a tab a page opened has to show a page before it's dropped. */
@@ -371,9 +373,10 @@ class MainActivity : Activity(), Plugins.Ui {
         address.setBackgroundColor(palette.field)
         notice.setBackgroundColor(palette.notice)
         for (i in 0 until notice.childCount) (notice.getChildAt(i) as? TextView)?.takeIf { it !is Button }?.setTextColor(palette.text)
+        for (row in listOf(bar, notice)) for (i in 0 until row.childCount) (row.getChildAt(i) as? Button)?.let(palette::dress)
     }
 
-    /** Light or dark again, if that changed (the phone's dark mode). */
+    /** Light or dark again, if that changed (*Dark browser*, or the phone's dark mode). */
     private fun repaint() {
         val now = Palette.of(this)
         if (now.dark == palette.dark) return
@@ -1023,6 +1026,11 @@ class MainActivity : Activity(), Plugins.Ui {
             for (a in p.actions) add(more, a.label) { runAction(p.id, a.id, a.page) }
         }
         add(more, "Settings") { showSettings() }
+        add(more, DARK_LABEL) {
+            Palette.choose(this, !palette.dark)
+            repaint()
+        }
+        more.getItem(more.size() - 1).setCheckable(true).setChecked(palette.dark)
         if (prefs.getBoolean("page_console", false)) add(more, "Page console") { showConsole() }
         add(more, "Plugins") { showPlugins() }
         add(more, "Sync account…") { showSync() }
@@ -1089,8 +1097,8 @@ class MainActivity : Activity(), Plugins.Ui {
 
     private fun showSettings() {
         val cfg = Engine.config
-        val labels = (settings.map { it.label } + "Allow screenshots of Wisp" + "Page console (for finding why a site fails)").toTypedArray()
-        val checked = (settings.map { cfg.optBoolean(it.key, it.default) } + prefs.getBoolean("screenshots", false) + prefs.getBoolean("page_console", false)).toBooleanArray()
+        val labels = (settings.map { it.label } + DARK_LABEL + "Allow screenshots of Wisp" + "Page console (for finding why a site fails)").toTypedArray()
+        val checked = (settings.map { cfg.optBoolean(it.key, it.default) } + palette.dark + prefs.getBoolean("screenshots", false) + prefs.getBoolean("page_console", false)).toBooleanArray()
         val before = checked.copyOf()
         SecureDialog(this)
             .setTitle("Settings")
@@ -1098,8 +1106,9 @@ class MainActivity : Activity(), Plugins.Ui {
             .setPositiveButton("Save") { _, _ ->
                 val changes = JSONObject()
                 settings.forEachIndexed { i, s -> if (checked[i] != before[i]) changes.put(s.key, checked[i]) }
-                val screenshots = checked[settings.size]
-                val console = checked[settings.size + 1]
+                val dark = checked[settings.size]
+                val screenshots = checked[settings.size + 1]
+                val console = checked[settings.size + 2]
                 val restart = settings.indices.any { checked[it] != before[it] && settings[it].restart }
                 try {
                     if (changes.length() > 0) Engine.core.setConfig(changes.toString())
@@ -1107,6 +1116,9 @@ class MainActivity : Activity(), Plugins.Ui {
                     Toast.makeText(this, e.message, Toast.LENGTH_LONG).show()
                 }
                 prefs.edit().putBoolean("screenshots", screenshots).putBoolean("page_console", console).apply()
+                // Only when changed: until then Wisp is as the phone is.
+                if (dark != before[settings.size]) Palette.choose(this, dark)
+                repaint()
                 applyScreenPrivacy()
                 applyConsole()
                 Engine.reloadConfig()

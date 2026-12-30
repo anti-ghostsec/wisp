@@ -187,6 +187,10 @@ downloads, history. **Privacy & security**: the security level, the route,
 the Wisp password and *Wipe everything*. **More**: the element blocker,
 settings, plugins, the sync account and *Close all tabs*.
 
+*Dark browser (pages unchanged)*, there and in Settings, is desktop Wisp's
+switch: Wisp's own toolbar, menus and dialogs dark or light, pages left as they
+are. Until you use it, Wisp is dark when the phone is.
+
 Searches other apps hand to a browser ("Search the web") open in Wisp.
 
 ## Plugins
