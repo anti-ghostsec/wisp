@@ -1012,6 +1012,8 @@ pub struct BrowserWindow {
     popup_label: gtk::Label,
     /// (url, opener site) of the last blocked pop-up.
     blocked_popup: RefCell<Option<(String, String)>>,
+    /// The plugin pop-up ("plugin/action") whose page is still loading.
+    plugin_popup_loading: RefCell<Option<String>>,
     tabs: RefCell<Vec<Rc<Tab>>>,
 }
 
@@ -1233,6 +1235,7 @@ impl BrowserWindow {
             popup_bar,
             popup_label,
             blocked_popup: RefCell::new(None),
+            plugin_popup_loading: RefCell::new(None),
             tabs: RefCell::new(Vec::new()),
         });
         win.rebuild_plugin_bar();
@@ -1574,7 +1577,17 @@ impl BrowserWindow {
             return;
         }
         if let Some(page) = &action.popup {
-            self.show_plugin_popup(&p, page, &format!("{plugin_id}/{action_id}"));
+            // Its helper is asked about first: that question, coming up
+            // over the pop-up, closed it.
+            let (win, p, page, target) = (Rc::downgrade(self), p.clone(), page.clone(), format!("{plugin_id}/{action_id}"));
+            let plugins = self.shared.plugins.clone();
+            glib::spawn_future_local(async move {
+                if plugins.settle_helper(&p).await
+                    && let Some(win) = win.upgrade()
+                {
+                    win.show_plugin_popup(&p, &page, &target);
+                }
+            });
             return;
         }
         let Some(tab) = self.current_tab() else { return };
@@ -2996,10 +3009,15 @@ impl BrowserWindow {
         });
     }
 
-    /// Right-click menu entries of enabled plugins.
     /// A plugin page in a popover under its toolbar button, sized to fit
-    /// its content (re-measured while open, as lists in it grow).
+    /// its content (re-measured while open, as lists in it grow). It opens
+    /// once its page is there: opened before, it was an empty box that
+    /// closed again while the page's engine started.
     fn show_plugin_popup(self: &Rc<Self>, p: &plugins::Plugin, page: &str, target: &str) {
+        if self.plugin_popup_loading.borrow().as_deref() == Some(target) {
+            return; // clicked again while it loads
+        }
+        *self.plugin_popup_loading.borrow_mut() = Some(target.to_string());
         // The button for this action, or the plugin bar when it isn't in the toolbar.
         let mut anchor: gtk::Widget = self.plugin_bar.clone().upcast();
         let mut child = self.plugin_bar.first_child();
@@ -3021,30 +3039,52 @@ impl BrowserWindow {
 
         let fit = |v: &WebView| {
             let v = v.clone();
-            let js = "JSON.stringify([document.documentElement.scrollWidth, document.documentElement.scrollHeight])";
+            // The height of what's in it: scrollHeight is never less than
+            // the pop-up already is, so it could only grow.
+            let js = "JSON.stringify([document.documentElement.scrollWidth, Math.ceil(document.documentElement.getBoundingClientRect().height)])";
             v.clone().evaluate_javascript(js, None, None, None::<&gio::Cancellable>, move |res| {
-                let size: Option<(i32, i32)> = res.ok().and_then(|r| r.to_str().as_str().parse::<serde_json::Value>().ok()).and_then(|j| {
-                    let s: String = serde_json::from_value(j).ok()?;
-                    serde_json::from_str(&s).ok()
-                });
+                let size: Option<(i32, i32)> = res.ok().and_then(|r| serde_json::from_str(r.to_str().as_str()).ok());
                 if let Some((w, h)) = size {
                     v.set_size_request(w.clamp(260, 800), h.clamp(80, 600));
                 }
             });
         };
+        // Shown once: when its page is loaded, or after a moment if that
+        // takes long.
+        let shown = Rc::new(Cell::new(false));
+        let (w, v, po, t) = (Rc::downgrade(self), view.downgrade(), popover.downgrade(), target.to_string());
+        let show = Rc::new(move || {
+            if shown.replace(true) {
+                return;
+            }
+            let (Some(win), Some(po)) = (w.upgrade(), po.upgrade()) else { return };
+            if win.plugin_popup_loading.borrow().as_deref() != Some(t.as_str()) {
+                // Another plugin's was asked for meanwhile.
+                po.unparent();
+                return;
+            }
+            win.plugin_popup_loading.borrow_mut().take();
+            po.popup();
+            let (v, po) = (v.clone(), po.downgrade());
+            glib::timeout_add_local(Duration::from_millis(300), move || {
+                let (Some(v), Some(po)) = (v.upgrade(), po.upgrade()) else { return glib::ControlFlow::Break };
+                if !po.is_visible() {
+                    return glib::ControlFlow::Break;
+                }
+                fit(&v);
+                glib::ControlFlow::Continue
+            });
+        });
+        let s = show.clone();
         view.connect_load_changed(move |v, e| {
             if e == LoadEvent::Finished {
                 fit(v);
+                // After it's measured, so it opens at its size.
+                let s = s.clone();
+                glib::timeout_add_local_once(Duration::from_millis(60), move || s());
             }
         });
-        let (v, po) = (view.clone(), popover.clone());
-        glib::timeout_add_local(Duration::from_millis(700), move || {
-            if !po.is_visible() {
-                return glib::ControlFlow::Break;
-            }
-            fit(&v);
-            glib::ControlFlow::Continue
-        });
+        glib::timeout_add_local_once(Duration::from_millis(2500), move || show());
         // Right-click "Open in New Tab", and links that ask for a new
         // window, open web pages as background tabs, as they do in a tab.
         let w = Rc::downgrade(self);
@@ -3063,29 +3103,33 @@ impl BrowserWindow {
             None
         });
         // window.close() in the page closes the popup.
-        let meant = Rc::new(Cell::new(false));
-        let (po, m) = (popover.clone(), meant.clone());
+        // (Held weakly: the pop-up holds the page, and each holding the
+        // other kept both, and the page's process, after it closed.)
+        let po = popover.downgrade();
         view.connect_close(move |_| {
-            m.set(true);
-            po.popdown();
-        });
-        // The first time a plugin's pop-up opened it closed again at once,
-        // while its page and engine were still starting, and only stayed
-        // open on the second click. Closed that soon, and not by the page,
-        // it's shown again (once).
-        let opened = Instant::now();
-        let reopened = Rc::new(Cell::new(false));
-        popover.connect_closed(move |p| {
-            if !meant.get() && !reopened.get() && opened.elapsed() < Duration::from_millis(900) {
-                reopened.set(true);
-                let p = p.clone();
-                glib::idle_add_local_once(move || p.popup());
-                return;
+            if let Some(po) = po.upgrade() {
+                po.popdown();
             }
+        });
+        // Escape closes it before its page sees the key, which at times got
+        // lost there.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let po = popover.downgrade();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key != gdk::Key::Escape {
+                return glib::Propagation::Proceed;
+            }
+            if let Some(po) = po.upgrade() {
+                po.popdown();
+            }
+            glib::Propagation::Stop
+        });
+        popover.add_controller(keys);
+        popover.connect_closed(|p| {
             let p = p.clone();
             glib::idle_add_local_once(move || p.unparent());
         });
-        popover.popup();
     }
 
     /// "Open Link" goes (a click does that); "Open Link in New Window"

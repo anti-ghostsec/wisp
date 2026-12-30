@@ -69,6 +69,16 @@ pub trait PluginUi {
     fn ask(&self, message: String, detail: String, buttons: &[&str]) -> Pin<Box<dyn Future<Output = Option<i32>>>>;
 }
 
+/// A plugin's helper and its arguments: files of the plugin become full
+/// paths; anything else (python3) is looked up on PATH.
+fn helper_command(p: &Plugin) -> Vec<std::ffi::OsString> {
+    p.manifest
+        .native
+        .iter()
+        .map(|a| p.file(a).filter(|f| f.is_file()).map(|f| f.into_os_string()).unwrap_or_else(|| a.into()))
+        .collect()
+}
+
 pub struct PluginHost {
     pub plugins: Vec<Rc<Plugin>>,
     ucm: UserContentManager,
@@ -611,14 +621,7 @@ impl PluginHost {
         if p.manifest.native.is_empty() {
             return Err(format!("plugin '{}' declares no native helper", p.manifest.id));
         }
-        // Files of the plugin become full paths; anything else (python3) is
-        // looked up on PATH.
-        let argv: Vec<std::ffi::OsString> = p
-            .manifest
-            .native
-            .iter()
-            .map(|a| p.file(a).filter(|f| f.is_file()).map(|f| f.into_os_string()).unwrap_or_else(|| a.into()))
-            .collect();
+        let argv = helper_command(p);
         self.ask_native(p, &argv).await?;
         // Another call may have started it while the question was up.
         if let Some(port) = self.natives.borrow().get(&p.manifest.id) {
@@ -644,6 +647,20 @@ impl PluginHost {
         let port = NativePort::spawn(&argv, &p.dir, started, on_message, on_exit)?;
         self.natives.borrow_mut().insert(p.manifest.id.clone(), port.clone());
         Ok(port)
+    }
+
+    /// Ask about a plugin's helper now, if that's still to be asked, so the
+    /// question isn't put over something of the plugin's own. False if it's
+    /// being asked already.
+    pub async fn settle_helper(&self, p: &Plugin) -> bool {
+        if self.native_asking.borrow().contains(&p.manifest.id) {
+            return false;
+        }
+        if !p.manifest.native.is_empty() {
+            // Refused: the plugin hears that when it calls its helper.
+            let _ = self.ask_native(p, &helper_command(p)).await;
+        }
+        true
     }
 
     /// A helper is a program running as you, outside the browser's

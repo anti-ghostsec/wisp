@@ -27,116 +27,169 @@ function presetLabel(id) {
   return (PRESETS.find((p) => p[0] === id) || [id, id])[1];
 }
 
+// The qualities for video, or for audio ("Audio only (MP3)" as "MP3").
+function fillPresets(audio, chosen) {
+  const list = PRESETS.filter(([id]) => id.startsWith("audio_") === audio);
+  $("preset").replaceChildren(...list.map(([id, label]) => el("option", { value: id }, label.replace(/^Audio only \((.*)\)$/, "$1"))));
+  $("preset").value = list.some(([id]) => id === chosen) ? chosen : list[0][0];
+}
+
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+// What's shown stays where it is while the helper answers: only the button
+// waits, and the notice comes only when there's something to say.
+let ready = false;
 function renderHost(status) {
-  const badge = $("host-badge");
-  const ready = status && !status.error && status.ytdlp;
-  $("setup").hidden = !!ready || !status;
-  $("install-output").textContent = status?.updateOutput || "";
-  $("main").hidden = !ready;
-  if (!status) {
-    badge.textContent = "…";
-    badge.className = "pill";
-  } else if (status.installing) {
-    badge.textContent = "setting up…";
-    badge.className = "pill";
-    $("setup-error").textContent = "Downloading yt-dlp (a few MB, once). It updates itself after that.";
-    $("install").hidden = true;
-  } else if (ready) {
-    badge.textContent = `yt-dlp ${status.ytdlp}`;
-    badge.className = "pill ok";
-    badge.title = status.ffmpeg ? "" : "ffmpeg not found — merging and MP3 conversion won't work";
-    if (!status.ffmpeg) badge.textContent += " · no ffmpeg";
+  ready = !!status && !status.error && !!status.ytdlp;
+  const downloadable = /^https?:/.test(tab?.url || "");
+  $("download").disabled = !ready || !downloadable;
+  setText($("download"), !downloadable ? "Nothing to download here" : !status || status.installing ? "Getting ready…" : "Download");
+  $("ffmpeg").hidden = !ready || !!status.ffmpeg;
+  $("settings").title = ready ? `Settings (yt-dlp ${status.ytdlp})` : "Settings";
+  $("setup").hidden = !status || ready;
+  if (!status || ready) return;
+  $("setup-buttons").hidden = !!status.installing;
+  setText($("install-output"), status.updateOutput || "");
+  if (status.installing) {
+    setText($("setup-title"), "Getting yt-dlp");
+    setText($("setup-text"), "VidGrab downloads with yt-dlp. It's fetched once (a few MB) and keeps itself up to date.");
   } else {
-    badge.textContent = "not ready";
-    badge.className = "pill err";
-    $("install").hidden = false;
-    $("setup-error").textContent = status.error
-      || (status.hostVersion ? "Helper is installed, but yt-dlp was not found." : "");
+    setText($("setup-title"), status.hostVersion ? "yt-dlp isn't installed" : "VidGrab's helper didn't start");
+    setText($("setup-text"), status.error || (status.hostVersion ? "VidGrab downloads with yt-dlp." : "It needs python3."));
+    $("install").hidden = !status.hostVersion;
   }
+}
+
+// Lists are changed in place, a row for each item: one rebuilt while the
+// mouse button is down on it would lose the click.
+function syncRows(list, items, key, make) {
+  const have = new Map([...list.children].map((li) => [li.dataset.key, li]));
+  items.forEach((item, i) => {
+    const k = key(item);
+    let li = have.get(k);
+    if (!li) {
+      li = make(item);
+      li.dataset.key = k;
+    }
+    have.delete(k);
+    if (list.children[i] !== li) list.insertBefore(li, list.children[i] || null);
+    li.update?.(item);
+  });
+  for (const li of have.values()) li.remove();
+}
+
+function fileName(url) {
+  const last = new URL(url).pathname.split("/").pop() || url;
+  try { return decodeURIComponent(last); } catch { return last; }
+}
+
+function mediaRow(m) {
+  const stream = /HLS|DASH/.test(m.kind);
+  return el("li", {},
+    el("div", { class: "media-item" },
+      el("span", { class: "kind" }, stream ? "Stream" : m.kind.split("/").pop().toUpperCase()),
+      el("span", { class: "url", title: m.url }, fileName(m.url)),
+      m.size ? el("span", { class: "muted" }, formatSize(m.size)) : null,
+      stream ? null : el("button", {
+        class: "small", title: "Save the file as it is, with the browser",
+        onclick: () => send({ type: "browser-download", url: m.url }),
+      }, "Save"),
+      el("button", {
+        class: "small", title: "Download in the quality chosen above",
+        onclick: () => send({ type: "download", url: m.url, referer: m.referer || tab.url, preset: $("preset").value, title: tab.title, nameFromPage: true }),
+      }, "Download"),
+    ));
 }
 
 function renderMedia(media) {
-  const list = $("media");
-  list.replaceChildren();
   $("media-section").hidden = media.length === 0;
-  for (const m of media) {
-    const name = decodeURIComponent(new URL(m.url).pathname.split("/").pop() || m.url);
-    const isFile = !/HLS|DASH/.test(m.kind);
-    list.append(el("li", {},
-      el("div", { class: "media-item" },
-        el("span", { class: "kind" }, /HLS|DASH/.test(m.kind) ? m.kind : m.kind.split("/").pop().toUpperCase()),
-        el("span", { class: "url", title: m.url }, name),
-        m.size ? el("span", { class: "muted" }, formatSize(m.size)) : null,
-        el("button", {
-          class: "small", title: "Download with yt-dlp",
-          onclick: () => send({ type: "download", url: m.url, referer: m.referer || tab.url, preset: $("preset").value, title: tab.title, nameFromPage: true }),
-        }, "Get"),
-        isFile ? el("button", {
-          class: "small", title: "Save directly with the browser",
-          onclick: () => send({ type: "browser-download", url: m.url }),
-        }, "Save") : null,
-      )));
-  }
+  syncRows($("media"), media, (m) => m.url, mediaRow);
+}
+
+function jobRow(first) {
+  let job = first;
+  const title = el("span", { class: "title", title: first.url });
+  const cancel = el("button", { class: "small", onclick: () => send({ type: "cancel", id: first.id }) }, "Cancel");
+  const remove = el("button", { class: "icon", title: "Remove from this list", "aria-label": "Remove from this list", onclick: () => send({ type: "remove-job", id: first.id }) });
+  remove.innerHTML = '<svg viewBox="0 0 16 16"><path d="m4 4 8 8m0-8-8 8"/></svg>';
+  const fill = el("div");
+  const bar = el("div", {}, fill);
+  const state = el("span");
+  const format = el("span", {}, presetLabel(first.preset));
+  const show = el("button", { class: "link", onclick: () => send({ type: "open", path: job.files?.[0] || job.dir, reveal: true }) }, "Show in folder");
+  const error = el("div", { class: "error-text" });
+  const li = el("li", {}, el("div", { class: "job-head" }, title, cancel, remove), bar, el("div", { class: "meta" }, state, format, show), error);
+  li.update = (j) => {
+    job = j;
+    const active = j.state === "running" || j.state === "queued";
+    const pct = j.percent || 0;
+    setText(title, j.title || j.url);
+    cancel.hidden = !active;
+    remove.hidden = active;
+    bar.className = `bar ${j.state}`;
+    fill.style.width = `${pct}%`;
+    state.className = j.state;
+    setText(state, { done: "Finished", cancelled: "Cancelled", error: "Failed" }[j.state] || j.stage
+      || [`${pct.toFixed(0)}%`, j.speed, j.eta && `${j.eta} left`].filter((s) => s && !/Unknown|N\/A/.test(s)).join(" · "));
+    show.hidden = j.state !== "done";
+    format.hidden = j.state === "done";
+    error.hidden = j.state !== "error" || !j.error;
+    setText(error, j.error || "");
+  };
+  return li;
 }
 
 function renderJobs(jobs) {
-  const list = $("jobs");
-  list.replaceChildren();
-  if (!jobs.length) {
-    list.append(el("li", { class: "muted empty" }, "Nothing yet."));
-    return;
-  }
-  for (const j of jobs) {
-    const active = j.state === "running" || j.state === "queued";
-    const pct = j.state === "done" ? 100 : (j.percent || 0);
-    let meta = "";
-    if (j.state === "done") meta = "Finished";
-    else if (j.state === "cancelled") meta = "Cancelled";
-    else if (j.state === "error") meta = "Failed";
-    else if (j.stage) meta = j.stage;
-    else meta = [`${pct.toFixed(1)}%`, j.speed, j.eta && `ETA ${j.eta}`].filter((s) => s && !/Unknown|N\/A/.test(s)).join(" · ");
-
-    list.append(el("li", {},
-      el("div", { class: "job-head" },
-        el("span", { class: "title", title: j.url }, j.title || j.url),
-        active
-          ? el("button", { class: "small", onclick: () => send({ type: "cancel", id: j.id }) }, "Cancel")
-          : el("button", { class: "icon", title: "Remove", onclick: () => send({ type: "remove-job", id: j.id }) }, "×"),
-      ),
-      el("div", { class: `bar ${j.state}` }, el("div", { style: `width:${pct}%` })),
-      el("div", { class: "meta" },
-        el("span", {}, meta),
-        j.state === "done"
-          ? el("button", { class: "link", onclick: () => send({ type: "open", path: j.files?.[0] || j.dir, reveal: true }) }, "Show in folder")
-          : el("span", {}, presetLabel(j.preset)),
-      ),
-      j.state === "error" && j.error ? el("div", { class: "error-text" }, j.error) : null,
-    ));
-  }
+  $("jobs-section").hidden = jobs.length === 0;
+  $("clear").hidden = !jobs.some((j) => !["running", "queued"].includes(j.state));
+  syncRows($("jobs"), jobs, (j) => j.id, jobRow);
 }
 
 function send(msg) {
   return wisp.runtime.sendMessage(msg);
 }
 
+// One at a time: changes that come while one is asked for are one more.
+let asking = false;
+let again = false;
 async function refresh() {
-  const state = await send({ type: "get-state", tabId: tab?.id });
-  renderHost(state.hostStatus);
-  renderMedia(state.media);
-  renderJobs(state.jobs);
+  if (asking) {
+    again = true;
+    return;
+  }
+  asking = true;
+  try {
+    do {
+      again = false;
+      const state = await send({ type: "get-state", tabId: tab?.id });
+      renderHost(state.hostStatus);
+      renderMedia(state.media);
+      renderJobs(state.jobs);
+    } while (again);
+  } finally {
+    asking = false;
+  }
 }
 
 async function init() {
   tab = await wisp.tabs.current();
   const opts = await getOptions();
 
-  for (const [id, label] of PRESETS) $("preset").append(el("option", { value: id }, label));
-  $("preset").value = opts.defaultPreset;
+  const audio = opts.defaultPreset.startsWith("audio_");
+  document.querySelector(`input[name=what][value=${audio ? "audio" : "video"}]`).checked = true;
+  fillPresets(audio, opts.defaultPreset);
+  for (const radio of document.querySelectorAll("input[name=what]")) {
+    radio.addEventListener("change", () => fillPresets(radio.value === "audio", opts.defaultPreset));
+  }
 
-  $("page-title").textContent = tab?.title || "";
-  $("page-url").textContent = tab?.url || "";
-  const downloadable = /^https?:/.test(tab?.url || "");
-  $("download").disabled = !downloadable;
+  let site = tab?.url || "";
+  try { site = new URL(site).hostname.replace(/^www\./, "") || site; } catch {}
+  $("page-title").textContent = tab?.title || site;
+  $("page-url").textContent = site;
+  $("page-url").title = tab?.url || "";
+  renderHost(null);
 
   $("download").addEventListener("click", () => {
     send({ type: "download", url: tab.url, title: tab.title, preset: $("preset").value });

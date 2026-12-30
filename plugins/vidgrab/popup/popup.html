@@ -5,49 +5,52 @@
   <title>VidGrab</title>
   <link rel="stylesheet" href="popup.css">
 </head>
-<body>
+<body class="popup">
   <header>
-    <img src="../icons/icon.svg" alt="" width="20" height="20">
+    <img src="../icons/icon.svg" alt="" width="22" height="22">
     <h1>VidGrab</h1>
-    <span id="host-badge" class="pill">…</span>
-    <button id="settings" class="icon" title="Settings">⚙</button>
+    <button id="open-folder" class="icon" title="Open the download folder" aria-label="Open the download folder">
+      <svg viewBox="0 0 16 16"><path d="M1.75 3.5h4l1.5 1.75h7v7.25H1.75z"/></svg>
+    </button>
+    <button id="settings" class="icon" title="Settings" aria-label="Settings">
+      <svg viewBox="0 0 16 16"><path d="M1.5 4.5h7m4 0h2M1.5 11.5h2m4 0h7"/><circle cx="10.5" cy="4.5" r="2"/><circle cx="5.5" cy="11.5" r="2"/></svg>
+    </button>
   </header>
 
-  <section id="setup" hidden>
-    <p><strong>Setting up yt-dlp.</strong> VidGrab hands downloads to yt-dlp, which keeps up with sites as they change.</p>
-    <p class="muted" id="setup-error"></p>
-    <p><button id="install" class="primary">Install yt-dlp</button> <button id="retry">Check again</button></p>
+  <section id="setup" class="notice" hidden>
+    <strong id="setup-title"></strong>
+    <p id="setup-text"></p>
     <p class="muted" id="install-output"></p>
-    <p class="muted">The helper needs <code>python3</code>. For HD video and MP3 you also need ffmpeg: <code>sudo apt install ffmpeg</code></p>
+    <div class="row" id="setup-buttons"><button id="install" class="primary">Install yt-dlp</button><button id="retry">Check again</button></div>
   </section>
 
   <section id="main">
-    <div class="page">
+    <div class="card">
       <div id="page-title" class="title"></div>
       <div id="page-url" class="muted url"></div>
     </div>
     <div class="row">
-      <select id="preset"></select>
-      <button id="download" class="primary">Download</button>
+      <div class="switch" role="radiogroup" aria-label="What to save">
+        <label><input type="radio" name="what" value="video" checked><span>Video</span></label>
+        <label><input type="radio" name="what" value="audio"><span>Audio</span></label>
+      </div>
+      <select id="preset" aria-label="Quality"></select>
     </div>
+    <button id="download" class="primary wide" disabled>Download</button>
+    <p id="ffmpeg" class="muted" hidden>ffmpeg isn't installed: HD video and MP3 need it.</p>
   </section>
 
   <section id="media-section" hidden>
-    <h2>Detected media streams</h2>
+    <h2>Playing on this page</h2>
     <ul id="media"></ul>
   </section>
 
-  <section>
+  <section id="jobs-section" hidden>
     <div class="section-head">
       <h2>Downloads</h2>
-      <button id="clear" class="link">Clear finished</button>
+      <button id="clear" class="link" hidden>Clear finished</button>
     </div>
-    <ul id="jobs"><li class="muted empty">Nothing yet.</li></ul>
+    <ul id="jobs"></ul>
   </section>
-
-  <footer>
-    <button id="open-folder" class="link">Open download folder</button>
-  </footer>
-
 </body>
 </html>
