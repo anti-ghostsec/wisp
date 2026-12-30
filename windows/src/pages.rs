@@ -165,6 +165,42 @@ fn html(status: i32, s: String) -> Answer {
     Answer { status, mime: "text/html", csp: PAGE_CSP, redirect: None, html: s.into_bytes(), pos: 0 }
 }
 
+/// When a visit was, here: its day (as "Tuesday, 29 December 2026", or "Today")
+/// and its time. Empty if Windows can't say.
+#[cfg(windows)]
+fn day_and_time(unix: i64) -> (String, String) {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const MONTHS: [&str; 12] =
+        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let local = |unix: i64| -> Option<SYSTEMTIME> {
+        // Tenths of a microsecond since 1601.
+        let t = u64::try_from(unix.checked_add(11_644_473_600)?.checked_mul(10_000_000)?).ok()?;
+        let file = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
+        // SAFETY: plain structures of numbers, all ours, for the calls to read and fill in.
+        unsafe {
+            let (mut utc, mut here) = (std::mem::zeroed::<SYSTEMTIME>(), std::mem::zeroed::<SYSTEMTIME>());
+            (FileTimeToSystemTime(&file, &mut utc) != 0 && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut here) != 0).then_some(here)
+        }
+    };
+    let Some(t) = local(unix) else { return Default::default() };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let same = |o: Option<SYSTEMTIME>| o.is_some_and(|o| (o.wYear, o.wMonth, o.wDay) == (t.wYear, t.wMonth, t.wDay));
+    let day = if same(local(now)) {
+        "Today".to_string()
+    } else {
+        let (name, month) = (DAYS.get(t.wDayOfWeek as usize), MONTHS.get((t.wMonth as usize).wrapping_sub(1)));
+        format!("{}, {} {} {}", name.unwrap_or(&""), t.wDay, month.unwrap_or(&""), t.wYear)
+    };
+    (day, format!("{:02}:{:02}", t.wHour, t.wMinute))
+}
+
+#[cfg(not(windows))]
+fn day_and_time(_: i64) -> (String, String) {
+    Default::default()
+}
+
 fn history(form: Option<&Form>) -> Answer {
     let mut msg = None;
     if let Some(f) = form {
@@ -173,26 +209,43 @@ fn history(form: Option<&Form>) -> Answer {
         }
     }
     let keeping = flag(&host::config(), "save_history", false);
-    let mut body = notice(msg);
+    let mut notes = notice(msg);
     if !keeping {
-        body.push_str("<p class=note>Wisp isn't remembering history (☰ → Privacy &amp; security → Remember history).</p>");
+        notes.push_str("<p class=note>Wisp isn't remembering history (☰ → Privacy &amp; security → Remember history).</p>");
     }
     let visits = core().history().unwrap_or_default();
+    // The page has no scripts: the search is sent to Wisp, which answers with
+    // what matches (in a form's body, so never in an address).
+    let wanted = form.and_then(|f| f.get("q")).unwrap_or("").trim().to_lowercase();
+    let found = visits.iter().filter(|v| wanted.is_empty() || v.title.to_lowercase().contains(&wanted) || v.url.to_lowercase().contains(&wanted));
+    let rows = wisp_ffi::list::days(found.take(1000).map(|v| {
+        let (day, time) = day_and_time(v.last);
+        wisp_ffi::list::Row { url: &v.url, title: &v.title, day, time }
+    }));
+    let mut tools = String::new();
     if visits.is_empty() {
-        body.push_str("<p>Nothing here.</p>");
-    } else {
-        body.push_str(&format!("<form method=post>{}<button name=clear value=1>Clear history</button></form><ol>", secret_field()));
-        for v in visits.iter().take(1000) {
-            let title = if v.title.is_empty() { &v.url } else { &v.title };
-            body.push_str(&format!(
-                "<li><a href=\"{u}\">{t}</a><small>{u}</small></li>",
-                u = esc(&v.url),
-                t = esc(title)
-            ));
+        if keeping {
+            notes.push_str("<p class=note>Nothing yet. Pages you visit will show up here.</p>");
         }
-        body.push_str("</ol>");
+    } else {
+        // Two forms: Enter in the search can't press Clear.
+        tools = format!(
+            "<form method=post>{s}<button class=button name=clear value=1>Clear history</button></form>\
+             <form method=post>{s}<input id=q type=search name=q value=\"{}\" placeholder=\"Search history (Enter)\" aria-label=\"Search history\"></form>",
+            esc(form.and_then(|f| f.get("q")).unwrap_or("")),
+            s = secret_field(),
+        );
+        if rows.is_empty() {
+            notes.push_str("<p class=note>Nothing matches.</p>");
+        }
     }
-    html(200, page("History", &body))
+    html(
+        200,
+        format!(
+            "<!doctype html><html><head><meta charset=utf-8><title>History</title><style>{}</style></head><body><header><h1>History</h1>{tools}</header>{notes}{rows}</body></html>",
+            wisp_ffi::list::STYLE
+        ),
+    )
 }
 
 /// Settings Wisp for Windows can honour, with their labels.

@@ -10,6 +10,7 @@
 pub mod address;
 pub mod adblock;
 pub mod config;
+pub mod list;
 pub mod plugins;
 pub mod privacy;
 pub mod route;

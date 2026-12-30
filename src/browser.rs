@@ -1023,6 +1023,10 @@ impl BrowserWindow {
             .default_height(750)
             .title("Wisp")
             .build();
+        // Each browser window is a group of its own, which its dialogs join:
+        // without one, GTK stops every Wisp window while any has a dialog up,
+        // and that one can be out of sight behind the window you're using.
+        gtk::WindowGroup::new().add_window(&window);
 
         // A plain toolbar instead of a GtkHeaderBar: the window manager keeps
         // its own title bar, so there is only one set of window controls.
@@ -4585,41 +4589,61 @@ fn history_page(shared: &Shared) -> String {
     let token = &shared.history_token;
     let enabled = shared.config.borrow().save_history;
     let visits = shared.state.history();
-    let mut rows = String::new();
-    let mut last_day = String::new();
-    for v in visits.iter().take(5000) {
+    let date = |d: &glib::DateTime| d.format("%F").map(|s| s.to_string()).unwrap_or_default();
+    let now = glib::DateTime::now_local().ok();
+    let today = now.as_ref().map(date);
+    let yesterday = now.as_ref().and_then(|n| n.add_days(-1).ok()).as_ref().map(date);
+    let rows = wisp_core::list::days(visits.iter().take(5000).map(|v| {
         let when = glib::DateTime::from_unix_local(v.last).ok();
-        let day = when.as_ref().and_then(|d| d.format("%A, %e %B %Y").ok()).map(|s| s.to_string()).unwrap_or_default();
-        let time = when.as_ref().and_then(|d| d.format("%H:%M").ok()).map(|s| s.to_string()).unwrap_or_default();
-        if day != last_day {
-            rows.push_str(&format!("<h2>{}</h2>", html_escape(&day)));
-            last_day = day;
-        }
-        let title = if v.title.is_empty() { &v.url } else { &v.title };
-        rows.push_str(&format!(
-            "<a class=v href=\"{url}\"><span class=t>{time}</span><span class=n>{title}</span><span class=u>{url}</span></a>",
-            url = html_escape(&v.url),
-            title = html_escape(title),
-        ));
-    }
+        let written = |f: &str| when.as_ref().and_then(|d| d.format(f).ok()).map(|s| s.to_string()).unwrap_or_default();
+        let on = when.as_ref().map(date);
+        let day = if on.is_some() && on == today {
+            "Today".to_string()
+        } else if on.is_some() && on == yesterday {
+            "Yesterday".to_string()
+        } else {
+            written("%A, %e %B %Y")
+        };
+        wisp_core::list::Row { url: &v.url, title: &v.title, day, time: written("%H:%M") }
+    }));
     let note = match (enabled, visits.is_empty()) {
         (false, true) => "History is off. Turn on <b>Remember history</b> in the ☰ menu to keep it (encrypted on disk).",
         (false, false) => "History is off; these are from before.",
         (true, true) => "Nothing yet. Pages you visit will show up here.",
         (true, false) => "",
     };
+    let note = if note.is_empty() { String::new() } else { format!("<p class=note>{note}</p>") };
+    // Nothing kept: nothing to search or clear.
+    let (search, clear) = if visits.is_empty() {
+        (String::new(), String::new())
+    } else {
+        (
+            "<input id=q type=search placeholder=\"Search history\" aria-label=\"Search history\" autofocus>".to_string(),
+            format!("<a class=button href=\"wisp:history?clear={token}\" onclick=\"return confirm('Delete all history?')\">Clear history</a>"),
+        )
+    };
+    let style = wisp_core::list::STYLE;
     format!(
-        r#"<!doctype html><meta charset=utf-8><title>History</title>
-<style>:root{{color-scheme:light dark}} body{{font:14px system-ui,sans-serif;max-width:60em;margin:2em auto;padding:0 1em}}
-header{{display:flex;gap:1em;align-items:center}} h1{{font-weight:400;margin:0;flex:1}}
-input{{font:inherit;padding:.45em .7em;border-radius:6px;border:1px solid #8889;width:18em}}
-h2{{font-size:.95em;font-weight:600;margin:1.6em 0 .4em;color:GrayText}}
-.v{{display:flex;gap:1em;padding:.35em .4em;border-radius:5px;text-decoration:none;color:inherit;white-space:nowrap}}
-.v:hover{{background:#8882}} .t{{color:GrayText;width:3.2em;flex:none}} .n{{overflow:hidden;text-overflow:ellipsis;max-width:50%}}
-.u{{color:GrayText;overflow:hidden;text-overflow:ellipsis}} a.clear{{color:GrayText}} p{{color:GrayText}}</style>
-<header><h1>History</h1><input id=q type=search placeholder="Search history" autofocus><a class=clear href="wisp:history?clear={token}" onclick="return confirm('Delete all history?')">Clear history</a></header>
-<p>{note}</p><div id=list>{rows}</div>
-<script>q.oninput=()=>{{const s=q.value.toLowerCase();for(const a of document.querySelectorAll('.v'))a.hidden=s&&!a.textContent.toLowerCase().includes(s);for(const h of document.querySelectorAll('h2')){{let n=h.nextElementSibling,any=false;while(n&&n.tagName!=='H2'){{if(!n.hidden)any=true;n=n.nextElementSibling}}h.hidden=!any}}}}</script>"#
+        r#"<!doctype html><meta charset=utf-8><title>History</title><style>{style}</style>
+<header><h1>History</h1>{clear}{search}</header>
+{note}<p id=none class=note hidden>Nothing matches.</p>{rows}
+<script>
+const q = document.getElementById('q');
+if (q) q.oninput = () => {{
+  const s = q.value.trim().toLowerCase();
+  let any = false;
+  for (const day of document.querySelectorAll('section')) {{
+    let shown = false;
+    for (const row of day.querySelectorAll('li')) {{
+      row.hidden = !!s && !row.querySelector('.what').textContent.toLowerCase().includes(s);
+      if (!row.hidden) shown = true;
+    }}
+    day.hidden = !shown;
+    any = any || shown;
+  }}
+  document.getElementById('none').hidden = any;
+}};
+</script>"#
     )
 }
 

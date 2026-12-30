@@ -50,8 +50,6 @@ import uniffi.wisp_ffi.SavedTab
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.text.DateFormat
-import java.util.Date
 import java.util.concurrent.Executors
 
 private const val PICK_FILES = 1
@@ -272,6 +270,12 @@ class MainActivity : Activity(), Plugins.Ui {
             saved.forEach { Tabs.list += Tab(it.url, it.title) }
             show(Tabs.list.last())
         }
+    }
+
+    /** Out of sight, History closes: it isn't left open past the lock. */
+    override fun onStop() {
+        super.onStop()
+        history?.dismiss()
     }
 
     override fun onPause() {
@@ -1046,23 +1050,22 @@ class MainActivity : Activity(), Plugins.Ui {
         Plugins.emit(plugin, tab?.session, "action", data)
     }
 
+    /** History, while it's up. */
+    private var history: HistoryScreen? = null
+
     private fun showHistory() {
         work.execute {
-            val visits = runCatching { Engine.core.history() }.getOrDefault(emptyList()).take(500)
+            val visits = runCatching { Engine.core.history() }.getOrDefault(emptyList()).take(5000)
             main.post {
                 if (visits.isEmpty()) {
                     val why = if (Engine.config.optBoolean("save_history", false)) "No history yet" else "History is off: turn on Save history in Settings"
                     Toast.makeText(this, why, Toast.LENGTH_LONG).show()
                     return@post
                 }
-                val fmt = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-                val labels = visits.map { "${it.title.ifEmpty { it.url }}\n${fmt.format(Date(it.last * 1000))}" }.toTypedArray()
-                SecureDialog(this)
-                    .setTitle("History")
-                    .setItems(labels) { _, i -> openTab(visits[i].url, true) }
-                    .setNeutralButton("Clear history") { _, _ -> work.execute { runCatching { Engine.core.clearHistory() } } }
-                    .setNegativeButton("Close", null)
-                    .show()
+                if (isFinishing || isDestroyed || hiddenAt > 0) return@post
+                history?.dismiss()
+                history = HistoryScreen(this, palette, visits, { openTab(it, true) }) { work.execute { runCatching { Engine.core.clearHistory() } } }
+                    .apply { setOnDismissListener { history = null }; show() }
             }
         }
     }

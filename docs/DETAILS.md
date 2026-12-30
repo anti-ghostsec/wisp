@@ -224,8 +224,8 @@ All optional, from the ☰ menu:
   the start or delete it. The bookmarks page
   (Ctrl+Shift+O) lists them in the same order: drag the ⠿ handle to
   reorder, or edit names and addresses. The order syncs with the bookmarks.
-- **Remember history** (off by default): Ctrl+H shows it, grouped by day and
-  searchable. Turning it off deletes it.
+- **Remember history** (off by default): Ctrl+H shows it, a card of pages for
+  each day, with a search. Turning it off deletes it.
 - **Reopen tabs on start** (off by default): your windows and tabs come back
   next time; tabs other than the first in each window load when you open
   them. Turning it off deletes the saved tabs.

@@ -6,6 +6,9 @@
 //! goes back to the app (`Host::http`), which sends it through GeckoView's
 //! network stack, so it takes the same route as the pages (Orbot included).
 
+/// For Wisp for Windows' own History page.
+pub use wisp_core::list;
+
 use futures_channel::{mpsc, oneshot};
 use futures_executor::{LocalPool, LocalSpawner};
 use futures_util::StreamExt;
