@@ -1,40 +1,75 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bookmarks</title>
 <style>
-  :root { color-scheme: light dark; --muted: #8889; }
-  body { font: 14px system-ui, sans-serif; max-width: 52em; margin: 2em auto; padding: 0 1em; }
-  header { display: flex; gap: 1em; align-items: center; }
-  h1 { font-weight: 400; margin: 0; flex: 1; }
-  input { font: inherit; padding: .5em .8em; border-radius: 6px; border: 1px solid var(--muted); width: 18em; }
-  ul { list-style: none; padding: 0; }
-  li { display: flex; align-items: center; gap: .8em; padding: .55em .4em; border-bottom: 1px solid #8883; }
-  li a { flex: 1; text-decoration: none; color: inherit; overflow: hidden; }
-  li a span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  li a small { color: GrayText; }
-  button { font: inherit; border: 0; background: none; color: GrayText; cursor: pointer; padding: .2em .5em; border-radius: 4px; }
-  button:hover { background: #8883; color: inherit; }
-  header button { border: 1px solid #8886; color: inherit; }
-  #status { color: GrayText; font-size: .9em; }
-  .handle { cursor: grab; color: GrayText; padding: 0 .2em; user-select: none; touch-action: none; }
-  li.dragging { opacity: .4; }
-  li.over-top { box-shadow: inset 0 2px 0 #3a6ee8; }
-  li.over-bottom { box-shadow: inset 0 -2px 0 #3a6ee8; }
-  li.editing input { width: auto; flex: 1; }
-  button.main { background: #3a6ee8; color: #fff; }
-  /* In the toolbar pop-up: compact, and a list you can scroll. */
-  .popup body { width: 26em; margin: .7em; padding: 0; }
-  .popup h1 { font-size: 1.15em; font-weight: 500; }
-  .popup header { gap: .5em; }
-  .popup input#q { width: auto; flex: 1; min-width: 0; padding: .35em .6em; }
-  .popup header h1 { flex: none; }
-  .popup #status { margin: .5em 0; }
-  .popup ul { margin: 0; }
-  .popup li { padding: .35em .2em; gap: .4em; }
-  .popup li button { padding: .2em .35em; }
+  /* One look for Wisp's own lists (Bookmarks, Passwords): light or dark as
+     the system is, rows of a card, a letter in place of a site's icon
+     (fetching icons would tell sites what's saved). */
+  :root { color-scheme: light dark; --bg: #f4f5f8; --card: #fff; --text: #1b1d22; --muted: #646a76; --line: #e3e5ea; --hover: #f0f2f6; --accent: #2f62d9; --on-accent: #fff; --bad: #b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #131417; --card: #1d1f24; --text: #eceef2; --muted: #9aa1ae; --line: #2c2f36; --hover: #262930; --accent: #7ea6ff; --on-accent: #10131a; --bad: #ff8f87; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { background: var(--bg); }
+  body { font: 15px/1.4 system-ui, sans-serif; color: var(--text); max-width: 56rem; margin: 0 auto; padding: 1.75rem 1rem 3rem; }
+  header { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+  h1 { font-size: 1.65rem; font-weight: 650; letter-spacing: -.01em; margin: 0; flex: 1; }
+  input { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .55rem .8rem; min-width: 0; }
+  input:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #q { order: 9; flex: 1 1 100%; padding: .7rem 1rem; }
+  button { font: inherit; color: inherit; background: none; border: 0; border-radius: 9px; padding: .5rem .85rem; cursor: pointer; }
+  button:hover { background: var(--hover); }
+  button:disabled { opacity: .5; cursor: default; }
+  header button { background: var(--card); border: 1px solid var(--line); }
+  button.main { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
+  button.main:hover { filter: brightness(1.08); }
+  button.icon { display: inline-grid; place-items: center; width: 2.4rem; height: 2.4rem; padding: 0; color: var(--muted); flex: none; }
+  button.icon:hover { color: var(--text); }
+  button.icon.delete:hover { color: var(--bad); }
+  .icon svg { width: 1.2rem; height: 1.2rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  #status { color: var(--muted); font-size: .9rem; margin: .9rem .2rem; }
+  #status:empty { display: none; }
+  #list { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  #list:empty { display: none; }
+  #list li { display: flex; align-items: center; gap: .75rem; padding: .6rem .7rem; min-height: 3.6rem; }
+  #list li + li { border-top: 1px solid var(--line); }
+  #list li:not(.editing):hover { background: var(--hover); }
+  .tile { flex: none; display: grid; place-items: center; width: 2.3rem; height: 2.3rem; border-radius: 10px; font-weight: 650; color: #fff; background: hsl(var(--hue) 48% 42%); }
+  .what { flex: 1; min-width: 0; color: inherit; text-decoration: none; }
+  .what > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .what .name { font-weight: 550; color: inherit; text-decoration: none; }
+  .what small { color: var(--muted); font-size: .86rem; }
+  .buttons { display: flex; flex: none; }
+  #list li.editing { flex-wrap: wrap; padding: .9rem; }
+  .editing input { flex: 1 1 14rem; background: var(--bg); }
+  .editing .buttons { gap: .4rem; margin-left: auto; }
+  .handle { flex: none; cursor: grab; color: var(--muted); padding: .5rem .15rem; user-select: none; -webkit-user-select: none; touch-action: none; opacity: .65; }
+  #list li.dragging { opacity: .4; }
+  #list li.over-top { box-shadow: inset 0 3px 0 var(--accent); }
+  #list li.over-bottom { box-shadow: inset 0 -3px 0 var(--accent); }
+  /* In the toolbar pop-up: compact. */
   #full { display: none; }
   .popup #full { display: inline-block; }
+  .popup #import, .popup #export { display: none; }
+  .popup body { max-width: none; padding: .8rem; font-size: 14px; }
+  .popup h1 { font-size: 1.15rem; }
+  .popup header { gap: .4rem; margin-bottom: .6rem; }
+  .popup header button { padding: .3rem .6rem; }
+  .popup #q { padding: .45rem .75rem; }
+  .popup #status { margin: .6rem .1rem; }
+  .popup #list li { padding: .35rem .5rem; min-height: 0; gap: .55rem; }
+  .popup .tile { width: 1.8rem; height: 1.8rem; border-radius: 8px; font-size: .9rem; }
+  .popup button.icon { width: 1.9rem; height: 1.9rem; }
 </style>
-<header><h1>Bookmarks</h1><input id="q" placeholder="Search bookmarks" autofocus><button id="full" title="Open the bookmarks in a tab">⤢</button><button id="import" title="Import an HTML bookmarks export from Firefox, Chrome, Edge, Brave or Safari">Import…</button><input id="file" type="file" accept=".html,.htm,.json" hidden></header>
-<p id="status">Loading…</p>
+<header>
+  <h1>Bookmarks</h1>
+  <button id="import" title="Import an HTML bookmarks export from Firefox, Chrome, Edge, Brave or Safari">Import…</button>
+  <button id="export" title="Save your bookmarks as a file any browser can import">Export…</button>
+  <button id="full" title="Open the bookmarks in a tab, to import and export too" aria-label="Open the bookmarks in a tab">⤢</button>
+  <input id="q" type="search" placeholder="Search bookmarks" aria-label="Search bookmarks">
+  <input id="file" type="file" accept=".html,.htm,.json" hidden>
+</header>
+<p id="status" role="status">Loading…</p>
 <ul id="list"></ul>

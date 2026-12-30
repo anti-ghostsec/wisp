@@ -14,6 +14,7 @@ mod tooltip;
 mod vault;
 mod bigcopy;
 mod runtime;
+mod settings;
 mod share;
 mod signing;
 mod perf;

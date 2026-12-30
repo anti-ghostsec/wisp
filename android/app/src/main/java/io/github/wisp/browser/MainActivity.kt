@@ -1019,7 +1019,6 @@ class MainActivity : Activity(), Plugins.Ui {
             for (a in p.actions) add(more, a.label) { runAction(p.id, a.id, a.page) }
         }
         add(more, "Settings") { showSettings() }
-        add(more, "Test video playback") { openVideoTest() }
         if (prefs.getBoolean("page_console", false)) add(more, "Page console") { showConsole() }
         add(more, "Plugins") { showPlugins() }
         add(more, "Sync account…") { showSync() }
@@ -1129,7 +1128,7 @@ class MainActivity : Activity(), Plugins.Ui {
         Engine.applyPrefs(this)
     }
 
-    // ---- page console and video test ----
+    // ---- page console ----
 
     /**
      * Pages' console messages (errors, media errors) into Android's log,
@@ -1176,16 +1175,6 @@ class MainActivity : Activity(), Plugins.Ui {
                     .show()
             }
         }
-    }
-
-    /** ☰ → More → Test video playback: what this phone's Wisp can play, in a tab of its own. */
-    private fun openVideoTest() {
-        val html = runCatching { assets.open("videotest.html").use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull() ?: return
-        val tab = Tab("about:blank")
-        val at = Tabs.current?.let { Tabs.list.indexOf(it) + 1 } ?: Tabs.list.size
-        Tabs.list.add(at.coerceIn(0, Tabs.list.size), tab)
-        show(tab)
-        tab.session.load(GeckoSession.Loader().data(html, "text/html"))
     }
 
     // ---- screen privacy, security level, route, wipe ----
@@ -1610,6 +1599,12 @@ class MainActivity : Activity(), Plugins.Ui {
     private fun fileName(response: WebResponse): String {
         val disposition = response.headers["Content-Disposition"] ?: response.headers["content-disposition"]
         val fromHeader = disposition?.let { Regex("filename\\*?=(?:UTF-8'')?\"?([^\";]+)").find(it)?.groupValues?.get(1) }
+        if (fromHeader == null && response.uri.startsWith("blob:")) {
+            // Made by the page, whose address for it is only a number.
+            val mime = (response.headers["Content-Type"] ?: response.headers["content-type"])?.substringBefore(';')?.trim()
+            val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: return "download"
+            return "download.$ext"
+        }
         val raw = fromHeader ?: Uri.parse(response.uri).lastPathSegment ?: "download"
         return Uri.decode(raw).replace(Regex("[/\\\\:*?\"<>|\\x00-\\x1f]"), "_").trim('.', ' ').ifEmpty { "download" }.take(120)
     }
@@ -1619,7 +1614,7 @@ class MainActivity : Activity(), Plugins.Ui {
         val size = response.headers["Content-Length"]?.toLongOrNull()?.let { " (${android.text.format.Formatter.formatShortFileSize(this, it)})" } ?: ""
         SecureDialog(this)
             .setTitle("Download")
-            .setMessage("Download $name$size into Wisp?\n\nFrom ${Uri.parse(response.uri).host}")
+            .setMessage("Download $name$size into Wisp?" + (Uri.parse(response.uri).host?.let { "\n\nFrom $it" } ?: ""))
             .setPositiveButton("Save") { _, _ -> save(response, name) }
             .setNegativeButton("Cancel") { _, _ -> work.execute { runCatching { response.body?.close() } } }
             .show()

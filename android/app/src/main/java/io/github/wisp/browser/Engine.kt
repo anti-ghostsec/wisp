@@ -344,6 +344,13 @@ object Engine {
             // too many sites for what it gives.
             b("privacy.resistFingerprinting", tor),
             b("privacy.resistFingerprinting.pbmode", tor),
+            // Scrolling starts as your finger moves: after 1.3 mm (0.05 inch,
+            // what Android's own lists take) rather than Gecko's 2.5, and a
+            // page busy with something else holds it up for a tenth of a
+            // second at most, not 0.4. A page that answers in time (a map, a
+            // game) still gets the finger for itself.
+            s("apz.touch_start_tolerance", "0.05"),
+            i("apz.content_response_timeout", 100),
             b("geo.enabled", false),
             b("dom.security.https_only_mode_send_http_background_request", false),
             b("network.prefetch-next", false),

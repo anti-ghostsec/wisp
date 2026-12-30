@@ -188,6 +188,12 @@ Chrome, Edge, Brave, Safari, Proton Pass, Bitwarden and KeePassXC (export
 them unencrypted). The bookmarks page imports the `bookmarks.html` file
 every browser can export, or Chrome's `Bookmarks` file.
 
+**Exporting**: **Export…** on the password manager's page saves your logins as
+a CSV file, which other browsers and password managers import. That file isn't
+encrypted, so delete it once it's used. On the bookmarks page it saves a
+`bookmarks.html` any browser reads. On Android both land in Wisp's own
+downloads (☰ → Downloads), from where you can save a copy elsewhere.
+
 ## Downloads
 
 Wisp asks where to save each download, starting in your Downloads folder.
@@ -298,9 +304,11 @@ Other GTK icons (dialogs, file chooser) need `librsvg2-common`.
 
 ## Settings
 
-`~/.config/wisp/config.json` is created on first run. Edit it in ☰ →
-**Settings…**, which checks the text and points out mistakes (including
-misspelled setting names) before saving. Restart Wisp (Ctrl+Q) to apply.
+☰ → **Settings…** has them all, with a tick box, list, number or text field
+each: home page, search, downloads, what Wisp keeps, tracking, what sites can
+use, memory and the graphics card. Most apply once you save; those that wait
+for a restart (Ctrl+Q) say so. They're kept in `~/.config/wisp/config.json`,
+which is created on first run.
 
 ## Updates
 

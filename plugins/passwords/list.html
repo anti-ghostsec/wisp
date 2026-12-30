@@ -1,62 +1,86 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Saved passwords</title>
 <style>
-  :root { color-scheme: light dark; --line: #8883; --muted: GrayText; --accent: #3a6ee8; }
-  body { font: 14px system-ui, sans-serif; max-width: 60em; margin: 2em auto; padding: 0 1em; }
-  header { display: flex; gap: .6em; align-items: center; flex-wrap: wrap; }
-  h1 { font-weight: 400; margin: 0; flex: 1; }
-  input { font: inherit; padding: .45em .7em; border-radius: 6px; border: 1px solid #8889; background: Canvas; color: CanvasText; }
-  #q { width: 16em; }
-  button { font: inherit; border: 0; background: none; color: var(--muted); cursor: pointer; padding: .3em .6em; border-radius: 5px; }
-  button:hover { background: var(--line); color: inherit; }
-  button.main { background: var(--accent); color: #fff; }
-  button.main:hover { filter: brightness(1.1); }
-  header button { border: 1px solid #8886; color: inherit; }
-  table { width: 100%; border-collapse: collapse; margin-top: 1em; table-layout: fixed; }
-  td, th { text-align: left; padding: .45em .4em; border-bottom: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  th { font-weight: 500; color: var(--muted); }
-  th:nth-child(1) { width: 28%; } th:nth-child(2) { width: 26%; } th:nth-child(3) { width: 24%; }
-  td input { width: 100%; box-sizing: border-box; }
-  code { font-size: 1.05em; }
-  .actions { text-align: right; }
-  #status { color: var(--muted); font-size: .9em; }
-  #import-panel { border: 1px solid var(--line); border-radius: 8px; padding: .8em 1em; margin-top: 1em; }
-  #import-panel[hidden] { display: none; }
-  #import-panel p { margin: .3em 0 .7em; }
-  .hint { color: var(--muted); font-size: .9em; }
-  .copy-user { display: none; }
-  /* In the toolbar pop-up each login is a small block instead of a table
-     row: site and user, then the password and the buttons, all in reach. */
-  .popup body { width: auto; max-width: none; margin: .7em; padding: 0; }
-  .popup h1 { font-size: 1.15em; font-weight: 500; flex: none; }
-  .popup header { gap: .4em .3em; flex-wrap: wrap; }
-  .popup h1 { flex: 1; }
-  .popup #q { order: 9; flex: 1 1 100%; width: auto; min-width: 0; padding: .35em .6em; box-sizing: border-box; }
-  .popup header button { padding: .25em .45em; }
-  .popup #status { margin: .5em 0 0; }
-  .popup thead { display: none; }
-  .popup table, .popup tbody { display: block; margin-top: .3em; }
-  .popup tr { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .15em .5em; padding: .5em .1em; border-bottom: 1px solid var(--line); }
-  .popup td { display: flex; align-items: center; gap: .2em; padding: 0; border: 0; min-width: 0; }
-  .popup td > span, .popup td > a, .popup td > code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
-  .popup td:nth-child(1) { grid-column: 1 / -1; font-weight: 500; }
-  .popup td:nth-child(2) { grid-column: 1; color: var(--muted); }
-  .popup td:nth-child(3) { grid-column: 1; }
-  .popup td.actions { grid-column: 2; grid-row: 2 / span 2; flex-direction: column; align-items: stretch; }
-  .popup td button { padding: .2em .45em; }
-  .popup .copy-user { display: inline-block; }
-  .popup tr.editing td { grid-column: 1 / -1; grid-row: auto; flex-direction: row; justify-content: flex-end; }
-  .popup tr.editing td input { flex: 1; }
+  /* One look for Wisp's own lists (Bookmarks, Passwords): light or dark as
+     the system is, rows of a card, a letter in place of a site's icon
+     (fetching icons would tell sites what's saved). */
+  :root { color-scheme: light dark; --bg: #f4f5f8; --card: #fff; --text: #1b1d22; --muted: #646a76; --line: #e3e5ea; --hover: #f0f2f6; --accent: #2f62d9; --on-accent: #fff; --bad: #b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #131417; --card: #1d1f24; --text: #eceef2; --muted: #9aa1ae; --line: #2c2f36; --hover: #262930; --accent: #7ea6ff; --on-accent: #10131a; --bad: #ff8f87; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { background: var(--bg); }
+  body { font: 15px/1.4 system-ui, sans-serif; color: var(--text); max-width: 56rem; margin: 0 auto; padding: 1.75rem 1rem 3rem; }
+  header { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+  h1 { font-size: 1.65rem; font-weight: 650; letter-spacing: -.01em; margin: 0; flex: 1; }
+  input { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .55rem .8rem; min-width: 0; }
+  input:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #q { order: 9; flex: 1 1 100%; padding: .7rem 1rem; }
+  button { font: inherit; color: inherit; background: none; border: 0; border-radius: 9px; padding: .5rem .85rem; cursor: pointer; }
+  button:hover { background: var(--hover); }
+  button:disabled { opacity: .5; cursor: default; }
+  header button { background: var(--card); border: 1px solid var(--line); }
+  button.main { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
+  button.main:hover { filter: brightness(1.08); }
+  button.icon { display: inline-grid; place-items: center; width: 2.4rem; height: 2.4rem; padding: 0; color: var(--muted); flex: none; }
+  button.icon:hover { color: var(--text); }
+  button.icon.delete:hover { color: var(--bad); }
+  .icon svg { width: 1.2rem; height: 1.2rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  #status { color: var(--muted); font-size: .9rem; margin: .9rem .2rem; }
+  #status:empty { display: none; }
+  #list { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  #list:empty { display: none; }
+  #list li { display: flex; align-items: center; gap: .75rem; padding: .6rem .7rem; min-height: 3.6rem; }
+  #list li + li { border-top: 1px solid var(--line); }
+  #list li:not(.editing):hover { background: var(--hover); }
+  .tile { flex: none; display: grid; place-items: center; width: 2.3rem; height: 2.3rem; border-radius: 10px; font-weight: 650; color: #fff; background: hsl(var(--hue) 48% 42%); }
+  .what { flex: 1; min-width: 0; color: inherit; text-decoration: none; }
+  .what > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .what .name { font-weight: 550; color: inherit; text-decoration: none; }
+  .what small { color: var(--muted); font-size: .86rem; }
+  .buttons { display: flex; flex: none; }
+  #list li.editing { flex-wrap: wrap; padding: .9rem; }
+  .editing input { flex: 1 1 14rem; background: var(--bg); }
+  .editing .buttons { gap: .4rem; margin-left: auto; }
+  /* Site and user, then the password with its buttons, then the rest. */
+  .secret { display: flex; align-items: center; flex: 0 1 19rem; min-width: 0; }
+  .secret code { flex: 1; min-width: 0; font-size: 1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text; }
+  .secret code.hidden { color: var(--muted); letter-spacing: .08em; }
+  .secret code:not(.hidden) { white-space: normal; overflow-wrap: anywhere; }
+  .what small { user-select: text; -webkit-user-select: text; }
+  #import-panel { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: .9rem 1rem; margin-top: 1rem; }
+  #import-panel p { margin: 0 0 .8rem; }
+  .hint { color: var(--muted); font-size: .9rem; margin: .9rem .2rem; }
+  @media (max-width: 40rem) {
+    #list li:not(.editing) { display: grid; grid-template-columns: auto 1fr auto; row-gap: .1rem; }
+    .secret { grid-column: 2 / -1; grid-row: 2; }
+  }
+  /* In the toolbar pop-up: compact. */
   #full { display: none; }
   .popup #full { display: inline-block; }
+  .popup #import, .popup #export { display: none; }
+  .popup body { max-width: none; padding: .8rem; font-size: 14px; }
+  .popup h1 { font-size: 1.15rem; }
+  .popup header { gap: .4rem; margin-bottom: .6rem; }
+  .popup header button { padding: .3rem .6rem; }
+  .popup #q { padding: .45rem .75rem; }
+  .popup #status { margin: .6rem .1rem; }
+  .popup #list li { padding: .35rem .5rem; min-height: 0; gap: .55rem; }
+  .popup .tile { width: 1.8rem; height: 1.8rem; border-radius: 8px; font-size: .9rem; }
+  .popup button.icon { width: 1.9rem; height: 1.9rem; }
+  .popup #list li:not(.editing) { display: grid; grid-template-columns: auto 1fr auto; row-gap: 0; }
+  .popup .secret { grid-column: 2 / -1; grid-row: 2; }
 </style>
 <header>
   <h1>Passwords</h1>
-  <input id="q" type="search" placeholder="Search" autofocus>
-  <button id="add">Add</button>
   <button id="import">Import…</button>
-  <button id="full" title="Open the passwords in a tab">⤢</button>
+  <button id="export" title="Save your logins as a CSV file other browsers and password managers can import">Export…</button>
+  <button id="add" class="main">Add</button>
+  <button id="full" title="Open the passwords in a tab, to import and export too" aria-label="Open the passwords in a tab">⤢</button>
+  <input id="q" type="search" placeholder="Search passwords" aria-label="Search passwords">
   <input id="file" type="file" accept=".csv,.json,text/csv,application/json" hidden>
 </header>
 <div id="import-panel" hidden>
@@ -64,7 +88,7 @@
   <button id="import-go" class="main">Import</button>
   <button id="import-cancel">Cancel</button>
 </div>
-<p id="status">Loading…</p>
+<p id="status" role="status">Loading…</p>
 <p class="hint" id="import-hint" hidden>Import a CSV or JSON export from Firefox, Chrome, Edge, Brave, Safari, Proton Pass, Bitwarden or KeePassXC.
 In Proton Pass: Settings → Export → CSV (unencrypted).</p>
-<table><thead><tr><th>Site</th><th>Username</th><th>Password</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+<ul id="list"></ul>

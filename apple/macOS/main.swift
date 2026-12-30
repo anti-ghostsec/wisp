@@ -442,6 +442,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSTextFieldDele
         if #available(macOS 13.0, *) { preferences.isLockdownModeEnabled = level.isLockdownModeEnabled }
         guard let url = action.request.url else { return decisionHandler(.cancel, preferences) }
         let main = action.targetFrame?.isMainFrame ?? true
+        // A file one of Wisp's own pages made (an export of your bookmarks or passwords).
+        if #available(macOS 11.3, *), url.scheme == "blob", action.shouldPerformDownload, webView.url?.scheme == PluginHost.scheme {
+            return decisionHandler(.download, preferences)
+        }
         if url.scheme == PluginHost.scheme || url.scheme == "about" || url.scheme == "blob" || url.scheme == "data" {
             return decisionHandler(.allow, preferences)
         }

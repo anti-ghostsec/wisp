@@ -818,6 +818,41 @@ impl Shared {
         });
     }
 
+    /// Put changed settings into force, as far as they can be without a
+    /// restart. Turning history or tabs off deletes what was kept.
+    fn settings_changed(self: &Rc<Self>, old: &Config, new: &Config) {
+        if old.show_bookmarks_bar != new.show_bookmarks_bar {
+            for win in self.windows.borrow().iter() {
+                win.bookmarks_row.set_visible(new.show_bookmarks_bar && !win.window.is_fullscreen());
+            }
+        }
+        if old.dark_ui != new.dark_ui {
+            apply_dark_ui(new.dark_ui);
+        }
+        if old.save_history && !new.save_history {
+            self.state.clear_history();
+        }
+        if !old.restore_tabs && new.restore_tabs {
+            self.save_session_soon();
+        } else if old.restore_tabs && !new.restore_tabs {
+            self.state.clear_session();
+        }
+        let s = &self.settings;
+        s.set_enable_javascript(new.javascript);
+        s.set_enable_webgl(new.webgl);
+        s.set_enable_webrtc(new.webrtc);
+        s.set_enable_media_stream(new.webrtc);
+        s.set_enable_html5_database(new.site_databases);
+        s.set_enable_page_cache(!new.low_memory_cache);
+        if old.user_agent != new.user_agent {
+            s.set_user_agent(useragent::resolve(new.user_agent.as_deref()).as_deref());
+            self.plugins.set_ua_script(useragent::page_script(new.user_agent.as_deref()));
+        }
+        if old.https_only != new.https_only {
+            self.update_https_filter(|| {});
+        }
+    }
+
     /// A link as it's shared: without its tracking parameters, if they're
     /// taken off pages.
     fn link_to_share(&self, uri: &str) -> String {
@@ -1912,7 +1947,7 @@ impl BrowserWindow {
             ("menu-password", |win| win.ask_wisp_password()),
             ("menu-install-plugin", |win| win.install_plugin()),
             ("menu-sync", |win| gtk::gio::prelude::ActionGroupExt::activate_action(&win.window, "sync-account", None)),
-            ("menu-settings", |win| win.show_settings_editor()),
+            ("menu-settings", |win| win.show_settings()),
             ("menu-updates", |win| win.show_update_dialog(None)),
         ];
         for (name, run) in later {
@@ -3623,71 +3658,21 @@ impl BrowserWindow {
         });
     }
 
-    /// Edit config.json in a window. The text is checked before saving, so a
-    /// typo can't break the settings file.
-    fn show_settings_editor(self: &Rc<Self>) {
-        let text = serde_json::to_string_pretty(&*self.shared.config.borrow()).unwrap_or_default();
-        let buffer = gtk::TextBuffer::new(None);
-        buffer.set_text(&text);
-        let view = gtk::TextView::builder()
-            .buffer(&buffer)
-            .monospace(true)
-            .top_margin(8)
-            .bottom_margin(8)
-            .left_margin(10)
-            .right_margin(10)
-            .build();
-        let scroll = gtk::ScrolledWindow::builder().child(&view).vexpand(true).build();
-        let hint = gtk::Label::builder()
-            .label("Changes apply after restarting Wisp (Ctrl+Q). The README describes each setting.")
-            .xalign(0.0)
-            .wrap(true)
-            .css_classes(["dim-label"])
-            .build();
-        let error = gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["error"]).visible(false).build();
-        let cancel = gtk::Button::with_label("Cancel");
-        let save = gtk::Button::builder().label("Save").css_classes(["suggested-action"]).build();
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        buttons.set_halign(gtk::Align::End);
-        buttons.append(&cancel);
-        buttons.append(&save);
-        let vbox = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        vbox.set_margin_top(8);
-        vbox.set_margin_bottom(8);
-        vbox.set_margin_start(10);
-        vbox.set_margin_end(10);
-        vbox.append(&hint);
-        vbox.append(&scroll);
-        vbox.append(&error);
-        vbox.append(&buttons);
-        let dialog = gtk::Window::builder()
-            .title("Settings")
-            .transient_for(&self.window)
-            .modal(true)
-            .default_width(620)
-            .default_height(640)
-            .child(&vbox)
-            .build();
-
-        let d = dialog.clone();
-        cancel.connect_clicked(move |_| d.close());
-        let (d, shared) = (dialog.clone(), self.shared.clone());
-        save.connect_clicked(move |_| {
-            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-            match parse_settings(&text) {
-                Ok(cfg) => {
-                    cfg.save();
-                    *shared.config.borrow_mut() = cfg;
-                    shared.update_https_filter(|| {});
-                    d.close();
-                }
-                Err(e) => {
-                    error.set_label(&e);
-                    error.set_visible(true);
-                }
-            }
+    /// ☰ > Settings…: see settings.rs. What can change while Wisp runs does
+    /// at once, as from the ☰ menu; the rest says it needs a restart.
+    fn show_settings(self: &Rc<Self>) {
+        let shared = Rc::downgrade(&self.shared);
+        let cfg = self.shared.config.borrow().clone();
+        crate::settings::show(&self.window, cfg, move |put| {
+            let Some(shared) = shared.upgrade() else { return Ok(()) };
+            let old = shared.config.borrow().clone();
+            let mut new = old.clone();
+            put(&mut new)?;
+            new.save();
+            *shared.config.borrow_mut() = new.clone();
+            shared.settings_changed(&old, &new);
+            Ok(())
         });
-        dialog.present();
     }
 
     /// Copy a plugin folder (one with a plugin.json) into the plugin folder,
@@ -4329,6 +4314,14 @@ fn install_css() {
          .wisp-dl-row > button { padding: 6px 8px; border-radius: 6px; }
          .wisp-dl-name { font-weight: 500; }
          .wisp-dl-status { font-size: 0.85em; }
+         .wisp-settings { padding: 6px 18px 18px 18px; }
+         .wisp-settings > .heading { margin-top: 12px; }
+         .wisp-settings-card { background: alpha(currentColor, 0.045); border: 1px solid alpha(currentColor, 0.12); border-radius: 10px; }
+         .wisp-settings-card > * { padding: 9px 12px; }
+         .wisp-settings-card > entry { margin: 0 12px 10px 12px; padding: 6px 8px; }
+         .wisp-settings-card > checkbutton > check { margin-right: 10px; }
+         .wisp-settings-card > * + *:not(entry) { border-top: 1px solid alpha(currentColor, 0.09); }
+         .wisp-settings-about { font-size: 0.88em; }
          .wisp-downloads progressbar trough, .wisp-downloads progressbar progress { min-height: 3px; }",
     );
     gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -4388,8 +4381,6 @@ fn shortcut_label(accel: &str) -> String {
 /// A link for another app rather than something a tab can show.
 use wisp_core::address::{is_app_link, site_of};
 
-/// Settings text to a Config, refusing invalid JSON and unknown names (typos
-/// would otherwise be silently ignored).
 /// Whether a page at `from` may open or load the plugin page `target`:
 /// only Wisp's own pages (none yet, blank, wisp:) and the same plugin's.
 /// A closed tab's page, stopped now: its sound, video and scripts end, and
@@ -4412,19 +4403,6 @@ fn may_open_plugin_page(from: Option<&str>, target: &str) -> bool {
         Some(f) if f.starts_with("wisp:") => true,
         Some(f) => plugin(f).is_some() && plugin(f) == plugin(target),
     }
-}
-
-fn parse_settings(text: &str) -> Result<Config, String> {
-    let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| format!("Line {}, column {}: {e}", e.line(), e.column()))?;
-    let known = serde_json::to_value(Config::default()).unwrap_or_default();
-    if let (Some(given), Some(known)) = (value.as_object(), known.as_object()) {
-        let unknown: Vec<&str> = given.keys().filter(|k| !known.contains_key(*k)).map(String::as_str).collect();
-        if !unknown.is_empty() {
-            return Err(format!("Unknown setting: {}", unknown.join(", ")));
-        }
-    }
-    serde_json::from_value(value).map_err(|e| e.to_string())
 }
 
 fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
@@ -4752,12 +4730,5 @@ mod tests {
         assert!(!may_open_plugin_page(Some("wisp-plugin://passwords/list.html"), page));
         assert!(!may_open_plugin_page(Some("https://example.com/"), page));
         assert!(!may_open_plugin_page(Some("wisp-plugin://vidgrab.evil/"), page));
-    }
-
-    #[test]
-    fn settings_are_checked() {
-        assert!(parse_settings(r#"{ "https_only": false }"#).is_ok_and(|c| !c.https_only));
-        assert!(parse_settings(r#"{ "https_onyl": false }"#).unwrap_err().contains("https_onyl"));
-        assert!(parse_settings(r#"{ "https_only": false, }"#).unwrap_err().starts_with("Line 1"));
     }
 }

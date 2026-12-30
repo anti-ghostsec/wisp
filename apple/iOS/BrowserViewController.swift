@@ -418,6 +418,10 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, WKNavi
         if #available(iOS 16.0, *) { preferences.isLockdownModeEnabled = level.isLockdownModeEnabled }
         guard let url = action.request.url else { return decisionHandler(.cancel, preferences) }
         let main = action.targetFrame?.isMainFrame ?? true
+        // A file one of Wisp's own pages made (an export of your bookmarks or passwords).
+        if #available(iOS 14.5, *), url.scheme == "blob", action.shouldPerformDownload, webView.url?.scheme == PluginHost.scheme {
+            return decisionHandler(.download, preferences)
+        }
         if url.scheme == PluginHost.scheme || url.scheme == "about" || url.scheme == "blob" || url.scheme == "data" {
             return decisionHandler(.allow, preferences)
         }
@@ -471,6 +475,7 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, WKNavi
     @available(iOS 14.5, *)
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
         download.delegate = DownloadDelegate.shared
+        toast("Downloading: see ☰ → Downloads")
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

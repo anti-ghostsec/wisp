@@ -25,12 +25,21 @@ globalThis.wispImport = (() => {
     return rows;
   };
 
+  // The columns Chrome, Edge and Brave write, which the others read too.
+  const toCSV = (logins) => {
+    const quoted = (v) => (/[",\r\n]|^\s|\s$/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+    const rows = logins.map((l) => [new URL(l.url).host, l.url, l.username, l.password]);
+    return [["name", "url", "username", "password"], ...rows].map((r) => r.map(quoted).join(",") + "\r\n").join("");
+  };
+
   // The first value that is an http(s) URL; some exports list several.
   const firstUrl = (value) => {
     for (const part of String(value || "").split(/[\s,]+/)) {
       try {
-        const u = new URL(/^[a-z]+:\/\//i.test(part) ? part : "https://" + part);
-        if (/^https?:$/.test(u.protocol) && u.hostname.includes(".")) return u.origin;
+        const full = /^[a-z]+:\/\//i.test(part);
+        const u = new URL(full ? part : "https://" + part);
+        // A whole address may be a server of your own (http://localhost:8450).
+        if (/^https?:$/.test(u.protocol) && (full || u.hostname.includes("."))) return u.origin;
       } catch {}
     }
     return "";
@@ -91,5 +100,5 @@ globalThis.wispImport = (() => {
     return (json ? fromJSON(text) : fromCSV(text)).filter((l) => l.url && l.password);
   };
 
-  return { parseCSV, parseLogins };
+  return { toCSV, parseCSV, parseLogins };
 })();

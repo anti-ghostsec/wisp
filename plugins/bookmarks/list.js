@@ -8,6 +8,40 @@
   // Plugin pages have no origin ("null"), so the address is the href without ?tab=.
   const fullPage = () => wisp.tabs.open(location.href.split(/[?#]/)[0]).finally(() => window.close());
   $("#full").onclick = fullPage;
+  // Not on a touch screen, where it would bring the keyboard up.
+  if (matchMedia("(pointer: fine)").matches) $("#q").focus();
+
+  // Line icons, drawn in the text's colour.
+  const ICONS = {
+    edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
+    delete: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v5M14 11v5",
+  };
+  const iconButton = (icon, label, onclick) => {
+    const b = Object.assign(document.createElement("button"), { className: "icon " + icon, title: label, onclick });
+    b.setAttribute("aria-label", label);
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.append(Object.assign(document.createElementNS("http://www.w3.org/2000/svg", "path")));
+    svg.firstChild.setAttribute("d", ICONS[icon]);
+    b.append(svg);
+    return b;
+  };
+  // A site's first letter on a colour of its own. Its real icon would have
+  // to be fetched, which tells the site it's saved here.
+  const tile = (host) => {
+    const name = host.replace(/^www\./, "");
+    const t = Object.assign(document.createElement("span"), { className: "tile", textContent: (name[0] || "?").toUpperCase() });
+    t.setAttribute("aria-hidden", "true");
+    let hue = 0;
+    for (const c of name) hue = (hue * 31 + c.codePointAt(0)) % 360;
+    t.style.setProperty("--hue", hue);
+    return t;
+  };
+  const buttons = (...children) => {
+    const s = Object.assign(document.createElement("span"), { className: "buttons" });
+    s.append(...children);
+    return s;
+  };
 
   // Shown in their saved order, which is also the bookmarks bar's order.
   // Drag a row by its handle to move it; the first row is the bar's first.
@@ -49,12 +83,15 @@
     };
     cancel.onclick = () => { editing = null; render(); };
     for (const el of [name, url]) el.onkeydown = (ev) => { if (ev.key === "Enter") save.click(); if (ev.key === "Escape") cancel.click(); };
-    li.append(name, url, save, cancel);
+    li.append(name, url, buttons(cancel, save));
     setTimeout(() => name.focus());
     return li;
   };
 
+  const hostOf = (url) => { try { return new URL(url).hostname; } catch { return ""; } };
   let editing = null;
+  // What the line above the list says when nothing is searched for.
+  let counted = "", searched = false;
   const render = () => {
     const q = $("#q").value.trim().toLowerCase();
     const shown = all.filter((b) => !q || (b.name + " " + b.url).toLowerCase().includes(q));
@@ -98,8 +135,7 @@
         if (target && target !== b.id) move(b.id, target, after);
       };
       li.dataset.id = b.id;
-      const a = document.createElement("a");
-      a.href = b.url;
+      const a = Object.assign(document.createElement("a"), { className: "what", href: b.url });
       // From the pop-up a bookmark opens in the tab you're on (Ctrl or
       // middle click: in a new one), and the pop-up goes away.
       if (popup) {
@@ -109,16 +145,12 @@
         };
         a.onauxclick = (ev) => { if (ev.button === 1) { ev.preventDefault(); wisp.tabs.open(b.url); } };
       }
-      const name = document.createElement("span");
-      name.textContent = b.name || b.url;
-      const url = document.createElement("small");
-      url.textContent = b.url;
+      const name = Object.assign(document.createElement("span"), { className: "name", textContent: b.name || b.url });
+      const url = Object.assign(document.createElement("small"), { textContent: b.url.replace(/^https:\/\/(www\.)?|\/$/g, "") });
+      a.title = b.url;
       a.append(name, url);
-      const edit = Object.assign(document.createElement("button"), { textContent: "Edit" });
-      edit.onclick = () => { editing = b.id; render(); };
-      const del = document.createElement("button");
-      del.textContent = "Delete";
-      del.onclick = async () => {
+      const edit = iconButton("edit", "Edit", () => { editing = b.id; render(); });
+      const del = iconButton("delete", "Delete", async () => {
         del.disabled = true;
         try {
           await wisp.sync.remove(b.id);
@@ -128,22 +160,22 @@
           $("#status").textContent = "Delete failed: " + e.message;
           del.disabled = false;
         }
-      };
-      li.append(handle, a, edit, del);
+      });
+      li.append(handle, tile(hostOf(b.url)), a, buttons(edit, del));
       list.append(li);
     }
-    if (!all.length) $("#status").textContent = "No bookmarks yet. Press Ctrl+D or the star on any page.";
+    if (!all.length) $("#status").textContent = "No bookmarks yet. Bookmark a page and it shows up here.";
+    else if (q && !shown.length) $("#status").textContent = `Nothing matches “${$("#q").value.trim()}”.`;
+    else if (searched) $("#status").textContent = counted;
+    searched = !!q;
   };
 
   const load = async () => {
     try {
       all = await wisp.sync.list("b_");
       const s = await wisp.sync.status();
-      $("#status").textContent = popup
-        ? (all.length ? "" : " ")
-        : s.configured
-        ? `${all.length} bookmark${all.length === 1 ? "" : "s"} · synced with ${new URL(s.service).host} · drag ⠿ to reorder; the top ones come first on the bookmarks bar`
-        : "";
+      counted = popup ? "" : `${all.length} bookmark${all.length === 1 ? "" : "s"}${s.configured ? ` · synced with ${new URL(s.service).host}` : ""} · drag ⠿ to reorder`;
+      $("#status").textContent = counted;
       render();
     } catch (e) {
       $("#status").textContent = "Could not load bookmarks: " + e.message;
@@ -166,8 +198,8 @@
     const doc = new DOMParser().parseFromString(text, "text/html");
     return [...doc.querySelectorAll("a[href]")].map((a) => ({ title: a.textContent.trim(), url: a.getAttribute("href") }));
   };
-  // A file chooser would close the pop-up (and the page with it): import in a tab.
-  $("#import").onclick = () => (popup ? fullPage() : $("#file").click());
+  // In a tab only: a file chooser would close the pop-up, and the page with it.
+  $("#import").onclick = () => $("#file").click();
   $("#file").onchange = async () => {
     const file = $("#file").files[0];
     $("#file").value = "";
@@ -191,6 +223,32 @@
     } catch (e) {
       $("#status").textContent = "Import failed: " + e.message;
     }
+  };
+
+  // Export: the same bookmarks.html every browser reads (and Import above).
+  // Hands `text` to the browser as a download, which asks where it goes or
+  // lists it, as any other.
+  const saveAs = (name, type, text) => {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  };
+  const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+
+  const escape = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  $("#export").onclick = () => {
+    if (!all.length) return ($("#status").textContent = "There are no bookmarks to export.");
+    const rows = all.map((b) => `    <DT><A HREF="${escape(b.url)}">${escape((b.name || b.url).replace(/\s+/g, " "))}</A>\n`);
+    saveAs(`wisp-bookmarks-${today()}.html`, "text/html", `<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
+<TITLE>Bookmarks</TITLE>
+<H1>Bookmarks</H1>
+<DL><p>
+${rows.join("")}</DL><p>
+`);
   };
 
   $("#q").addEventListener("input", render);

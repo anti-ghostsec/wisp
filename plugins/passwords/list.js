@@ -10,6 +10,8 @@
   // Plugin pages have no origin ("null"), so the address is the href without ?tab=.
   const fullPage = () => wisp.tabs.open(location.href.split(/[?#]/)[0]).finally(() => window.close());
   $("#full").onclick = fullPage;
+  // Not on a touch screen, where it would bring the keyboard up.
+  if (matchMedia("(pointer: fine)").matches) $("#q").focus();
 
   // With the port, which tells local servers apart (localhost:8450).
   const hostOf = (url) => { try { return new URL(url).host; } catch { return ""; } };
@@ -30,12 +32,41 @@
   };
 
   const button = (text, onclick, cls) => Object.assign(document.createElement("button"), { textContent: text, onclick, className: cls || "" });
-  const cell = (...children) => {
-    const td = document.createElement("td");
-    td.append(...children);
-    return td;
+  const input = (value, placeholder, type = "text") => Object.assign(document.createElement("input"), { value, placeholder, ariaLabel: placeholder, type, spellcheck: false, autocapitalize: "none" });
+  // Line icons, drawn in the text's colour.
+  const ICONS = {
+    edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
+    delete: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v5M14 11v5",
+    show: "M2 12c3-5 6-7 10-7s7 2 10 7c-3 5-6 7-10 7s-7-2-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+    copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+    user: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21c0-4 3-6 8-6s8 2 8 6",
   };
-  const input = (value, placeholder, type = "text") => Object.assign(document.createElement("input"), { value, placeholder, type, spellcheck: false });
+  const iconButton = (icon, label, onclick) => {
+    const b = Object.assign(document.createElement("button"), { className: "icon " + icon, title: label, onclick });
+    b.setAttribute("aria-label", label);
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.append(Object.assign(document.createElementNS("http://www.w3.org/2000/svg", "path")));
+    svg.firstChild.setAttribute("d", ICONS[icon]);
+    b.append(svg);
+    return b;
+  };
+  // A site's first letter on a colour of its own. Its real icon would have
+  // to be fetched, which tells the site it's saved here.
+  const tile = (host) => {
+    const name = host.replace(/^www\./, "");
+    const t = Object.assign(document.createElement("span"), { className: "tile", textContent: (name[0] || "?").toUpperCase() });
+    t.setAttribute("aria-hidden", "true");
+    let hue = 0;
+    for (const c of name) hue = (hue * 31 + c.codePointAt(0)) % 360;
+    t.style.setProperty("--hue", hue);
+    return t;
+  };
+  const buttons = (...children) => {
+    const s = Object.assign(document.createElement("span"), { className: "buttons" });
+    s.append(...children);
+    return s;
+  };
 
   const status = (text) => ($("#status").textContent = text);
   const summary = () =>
@@ -67,8 +98,8 @@
   };
 
   const editRow = (entry) => {
-    const tr = document.createElement("tr");
-    tr.className = "editing";
+    const li = document.createElement("li");
+    li.className = "editing";
     const site = input(entry ? entry.url : "", "https://example.com");
     const user = input(entry ? entry.username : "", "Username or email");
     const pw = input(entry ? entry.password : "", "Password");
@@ -81,37 +112,14 @@
         if (ev.key === "Escape") cancel.click();
       });
     }
-    const actions = cell(gen, ok, cancel);
-    actions.className = "actions";
-    tr.append(cell(site), cell(user), cell(pw), actions);
+    li.append(site, user, pw, buttons(gen, cancel, ok));
     setTimeout(() => (entry ? pw : site).focus());
-    return tr;
+    return li;
   };
 
   const viewRow = (e) => {
-    const tr = document.createElement("tr");
-    const code = Object.assign(document.createElement("code"), { textContent: DOTS });
-    const show = button("Show", () => {
-      const hidden = code.textContent === DOTS;
-      code.textContent = hidden ? e.password : DOTS;
-      show.textContent = hidden ? "Hide" : "Show";
-    });
-    const copy = button("Copy", () => wisp.clipboard.write(e.password, { secret: true }).then(() => status("Password copied; cleared from the clipboard in 45 seconds"), (err) => status("Copy failed: " + err.message)));
-    const actions = cell(
-      button("Edit", () => { editing = e.id; render(); }),
-      button("Delete", async () => {
-        if (!confirm(`Delete the saved password for ${e.username || e.site}?`)) return;
-        try {
-          await wisp.sync.remove(e.id);
-          all = all.filter((x) => x.id !== e.id);
-          render();
-        } catch (err) {
-          status("Delete failed: " + err.message);
-        }
-      }),
-    );
-    actions.className = "actions";
-    const site = Object.assign(document.createElement("a"), { href: e.url, textContent: e.site, target: "_blank" });
+    const li = document.createElement("li");
+    const site = Object.assign(document.createElement("a"), { className: "name", href: e.url, textContent: e.site, target: "_blank" });
     if (popup) {
       site.onclick = (ev) => {
         ev.preventDefault();
@@ -119,31 +127,53 @@
       };
       site.onauxclick = (ev) => { if (ev.button === 1) { ev.preventDefault(); wisp.tabs.open(e.url); } };
     }
-    const copyUser = () => wisp.clipboard.write(e.username).then(() => status("Username copied"), (err) => status("Copy failed: " + err.message));
-    const name = Object.assign(document.createElement("span"), { textContent: e.username, title: "Double-click to copy" });
-    name.ondblclick = copyUser;
-    const user = e.username ? cell(name, button("Copy", copyUser, "copy-user")) : cell();
-    tr.append(cell(site), user, cell(code, show, copy), actions);
-    return tr;
+    const what = Object.assign(document.createElement("div"), { className: "what" });
+    what.append(site, Object.assign(document.createElement("small"), { textContent: e.username || "No username" }));
+
+    const code = Object.assign(document.createElement("code"), { textContent: DOTS, className: "hidden" });
+    const show = iconButton("show", "Show password", () => {
+      const hidden = code.classList.toggle("hidden");
+      code.textContent = hidden ? DOTS : e.password;
+      show.title = show.ariaLabel = hidden ? "Show password" : "Hide password";
+    });
+    const copied = (what) => [() => status(what), (err) => status("Copy failed: " + err.message)];
+    const copy = iconButton("copy", "Copy password", () =>
+      wisp.clipboard.write(e.password, { secret: true }).then(...copied("Password copied; cleared from the clipboard in 45 seconds")));
+    const secret = Object.assign(document.createElement("div"), { className: "secret" });
+    secret.append(code, show, copy);
+    if (e.username) secret.append(iconButton("user", "Copy username", () => wisp.clipboard.write(e.username).then(...copied("Username copied"))));
+
+    const edit = iconButton("edit", "Edit", () => { editing = e.id; render(); });
+    const del = iconButton("delete", "Delete", async () => {
+      if (!confirm(`Delete the saved password for ${e.username || e.site}?`)) return;
+      try {
+        await wisp.sync.remove(e.id);
+        all = all.filter((x) => x.id !== e.id);
+        render();
+      } catch (err) {
+        status("Delete failed: " + err.message);
+      }
+    });
+    li.append(tile(e.site), what, secret, buttons(edit, del));
+    return li;
   };
 
   const render = () => {
     const q = $("#q").value.trim().toLowerCase();
-    const rows = $("#rows");
+    const rows = $("#list");
     rows.replaceChildren();
     if (editing === "new") rows.append(editRow(null));
-    for (const e of all.filter((e) => !q || (e.site + " " + e.username).toLowerCase().includes(q))) {
-      rows.append(editing === e.id ? editRow(e) : viewRow(e));
-    }
-    summary();
+    const shown = all.filter((e) => !q || (e.site + " " + e.username).toLowerCase().includes(q));
+    for (const e of shown) rows.append(editing === e.id ? editRow(e) : viewRow(e));
+    if (q && all.length && !shown.length) status(`Nothing matches “${$("#q").value.trim()}”.`);
+    else summary();
   };
 
   // ---- import ----
   let incoming = null;
   const key = (l) => hostOf(l.url).replace(/^www\./, "") + "\n" + l.username;
   $("#import").onclick = () => {
-    // A file chooser would close the pop-up (and the page with it): import in a tab.
-    if (popup) return fullPage();
+    // In a tab only: a file chooser would close the pop-up, and the page with it.
     $("#import-hint").hidden = false;
     $("#file").click();
   };
@@ -198,6 +228,25 @@
       await load();
       status(`Import stopped after ${done}: ${e.message}`);
     }
+  };
+
+  // ---- export ----
+  // Hands `text` to the browser as a download, which asks where it goes or
+  // lists it, as any other.
+  const saveAs = (name, type, text) => {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  };
+  const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+
+  $("#export").onclick = () => {
+    if (!all.length) return status("There are no logins to export.");
+    if (!confirm(`Export ${all.length} login${all.length === 1 ? "" : "s"}?\n\nThe file is not encrypted: anyone who opens it can read every password. Delete it once you've used it.`)) return;
+    saveAs(`wisp-passwords-${today()}.csv`, "text/csv", wispImport.toCSV(all));
   };
 
   // When each login was last used (see fill.js), without the logins that no
